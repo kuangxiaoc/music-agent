@@ -1,0 +1,85 @@
+"""
+伴奏智能体节点
+每轮基于固定旋律生成多个伴奏候选
+"""
+
+import os
+from typing import Any, Dict, List
+
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from src.tools.llm_client import LLMClient
+from src.tools.midi_converter import REMIConverter
+
+
+_llm_client = None
+_remi_converter = None
+
+
+def _get_llm_client() -> LLMClient:
+    global _llm_client
+    if _llm_client is None:
+        _llm_client = LLMClient()
+    return _llm_client
+
+
+def _get_remi_converter() -> REMIConverter:
+    global _remi_converter
+    if _remi_converter is None:
+        _remi_converter = REMIConverter()
+    return _remi_converter
+
+
+def arranger_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
+    print("\n[Arranger Agent] 正在生成伴奏候选...")
+
+    melody_tokens = state["melody_tokens"]
+    bars = state.get("bars", 8)
+    feedback_report = state.get("feedback_report", "")
+    skill_library = state.get("skill_library", [])
+    iteration_count = state.get("iteration_count", 0)
+    num_candidates = state.get("num_candidates", 3)
+    best_accompaniment = state.get("acc_tokens", "")
+    output_dir = state["output_dir"]
+
+    llm = _get_llm_client()
+    converter = _get_remi_converter()
+
+    if iteration_count == 0:
+        print(f"[Arranger Agent] 首轮生成 {num_candidates} 个伴奏候选...")
+    else:
+        print(f"[Arranger Agent] 第 {iteration_count + 1} 轮生成 {num_candidates} 个改进候选...")
+
+    candidates: List[Dict[str, Any]] = []
+    for candidate_index in range(num_candidates):
+        acc_tokens = llm.generate_accompaniment(
+            melody_tokens=melody_tokens,
+            feedback=feedback_report if feedback_report else None,
+            skills=skill_library if skill_library else None,
+            bars=bars,
+            existing_accompaniment=best_accompaniment if best_accompaniment else None,
+            candidate_index=candidate_index,
+        )
+        midi_path = os.path.join(output_dir, f"candidate_r{iteration_count}_c{candidate_index}.mid")
+        converter.remi_to_midi(acc_tokens, midi_path)
+        print(f"[Arranger Agent] 候选 {candidate_index} 已保存: {midi_path}")
+
+        candidates.append(
+            {
+                "index": candidate_index,
+                "tokens": acc_tokens,
+                "midi_path": midi_path,
+            }
+        )
+
+    history_entry = {
+        "iteration": iteration_count,
+        "stage": "arranger",
+        "num_candidates": num_candidates,
+        "candidate_paths": [item["midi_path"] for item in candidates],
+    }
+
+    return {
+        "candidate_results": candidates,
+        "history": state.get("history", []) + [history_entry],
+    }

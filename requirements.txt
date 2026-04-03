@@ -1,0 +1,15 @@
+# LangGraph 和 LangChain
+langgraph>=0.2.0
+langchain>=0.3.0
+langchain-openai>=0.2.0
+
+# MIDI 处理
+pretty-midi>=0.2.10
+miditok>=3.0.0
+
+# 深度学习
+torch>=2.0.0
+numpy>=1.24.0
+
+# 工具
+python-dotenv>=1.0.0
