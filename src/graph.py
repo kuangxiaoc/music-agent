@@ -115,25 +115,7 @@ class MusicStudio:
 
         result = self.app.invoke(initial_state)
 
-        history_path = os.path.join(output_dir, "history.json")
-        history_data = {
-            "prompt": prompt,
-            "bars": bars,
-            "melody_source_file": result["melody_source_file"],
-            "source_start_bar": result["source_start_bar"],
-            "final_score": result["current_score"],
-            "iteration_count": result["iteration_count"],
-            "selected_candidate_index": result["selected_candidate_index"],
-            "skill_library": result.get("skill_library", []),
-            "candidate_results": result["candidate_results"],
-            "history": result["history"],
-            "melody_midi": result["melody_midi_path"],
-            "accompaniment_midi": result["acc_midi_path"],
-        }
-        with open(history_path, "w", encoding="utf-8") as f:
-            json.dump(history_data, f, ensure_ascii=False, indent=2)
-        print(f"\n[History] 迭代历史已保存至: {history_path}")
-
+        # 先生成合并 MIDI
         final_midi_path = os.path.join(output_dir, "final_combined.mid")
         try:
             melody_pm = pretty_midi.PrettyMIDI(result["melody_midi_path"])
@@ -153,6 +135,54 @@ class MusicStudio:
         except Exception as exc:
             print(f"\n[Warning] 合并 MIDI 失败: {exc}")
             final_midi_path = ""
+
+        # 构建新的 history 结构
+        history_path = os.path.join(output_dir, "history.json")
+        
+        # 提取 melody 信息
+        melody_info = {
+            "source_file": result["melody_source_file"],
+            "start_bar": result["source_start_bar"],
+            "tempo": result.get("melody_tempo", 120.0),
+            "midi_path": result["melody_midi_path"],
+            "tokens_preview": result.get("melody_tokens", "")[:200],
+        }
+        
+        # 从 history 中提取各阶段记录
+        workflow_records = []
+        for entry in result.get("history", []):
+            stage = entry.get("stage", "")
+            if stage == "melody":
+                continue  # melody 信息单独存储
+            
+            record = {
+                "iteration": entry.get("iteration", 0),
+                "stage": stage,
+                "input": entry.get("input", {}),
+                "output": entry.get("output", {}),
+            }
+            workflow_records.append(record)
+        
+        history_data = {
+            "summary": {
+                "prompt": prompt,
+                "bars": bars,
+                "final_score": result["current_score"],
+                "iteration_count": result["iteration_count"],
+                "skill_library": result.get("skill_library", []),
+            },
+            "melody": melody_info,
+            "workflow": workflow_records,
+            "final_output": {
+                "melody_midi": result["melody_midi_path"],
+                "accompaniment_midi": result["acc_midi_path"],
+                "combined_midi": final_midi_path,
+            },
+        }
+        
+        with open(history_path, "w", encoding="utf-8") as f:
+            json.dump(history_data, f, ensure_ascii=False, indent=2)
+        print(f"\n[History] 迭代历史已保存至: {history_path}")
 
         print("\n" + "=" * 60)
         print("🎵 创作完成!")

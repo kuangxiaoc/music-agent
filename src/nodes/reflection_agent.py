@@ -79,12 +79,24 @@ def reflection_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
     # 打印分析结果
     print(f"[Reflection Agent] 改进建议: {suggestion}")
 
-    # 构建历史记录
+    # 构建历史记录（带 input/output）
+    # 提取最高分和最低分候选的分数对比
+    scores = [c.get("score", 0) for c in candidate_results]
+    top_score = max(scores) if scores else 0
+    bottom_score = min(scores) if scores else 0
+    
     history_entry = {
         "iteration": iteration_count,
         "stage": "reflection",
-        "skill": skill,
-        "suggestion": suggestion,
+        "input": {
+            "top_score": top_score,
+            "bottom_score": bottom_score,
+            "existing_skills_count": len(existing_skills),
+        },
+        "output": {
+            "skill": skill,
+            "suggestion": suggestion[:300] if suggestion else "",
+        },
     }
 
     return {

@@ -66,21 +66,22 @@ def critic_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
     for rank, candidate in enumerate(scored_candidates, start=1):
         print(f"  {rank}. 候选 {candidate['index']} -> {candidate['score']:.4f}")
 
+    # 构建简化的 history_entry
     history_entry = {
         "iteration": iteration_count,
         "stage": "critic",
-        "selected_candidate_index": selected_candidate_index,
-        "selected_score": best_candidate["score"],
-        "candidate_results": [
-            {
-                "index": candidate["index"],
-                "score": candidate["score"],
-                "midi_path": candidate["midi_path"],
-                "problem_bars": candidate["problem_bars"],
-                "prefix_delta_wrong": candidate["prefix_delta_wrong"],
-            }
-            for candidate in scored_candidates
-        ],
+        "input": {
+            "melody_midi_path": melody_midi_path,
+            "num_candidates": len(candidate_results),
+        },
+        "output": {
+            "scores": [
+                {"index": c["index"], "score": c["score"]}
+                for c in scored_candidates
+            ],
+            "selected_index": selected_candidate_index,
+            "selected_score": best_candidate["score"],
+        },
     }
 
     dedup_warnings = list(dict.fromkeys(all_warnings))

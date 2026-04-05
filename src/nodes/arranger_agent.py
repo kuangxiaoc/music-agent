@@ -69,11 +69,24 @@ def arranger_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
             }
         )
 
+    # 构建带 input/output 的 history_entry
     history_entry = {
         "iteration": iteration_count,
         "stage": "arranger",
-        "num_candidates": num_candidates,
-        "candidate_paths": [item["midi_path"] for item in candidates],
+        "input": {
+            "skill_library": skill_library[-3:] if skill_library else [],  # 最近3条经验
+            "improvement_suggestion": improvement_suggestion[:200] if improvement_suggestion else None,
+        },
+        "output": {
+            "candidates": [
+                {
+                    "index": c["index"],
+                    "midi_path": c["midi_path"],
+                    "tokens_preview": c["tokens"][:200],
+                }
+                for c in candidates
+            ]
+        },
     }
 
     return {
