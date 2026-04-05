@@ -50,12 +50,14 @@ def reflection_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
     candidate_results = state.get("candidate_results", [])
     existing_skills = state.get("skill_library", [])
     iteration_count = state.get("iteration_count", 0)
+    global_best_result = state.get("global_best_result", {})
 
     if not candidate_results:
         print("[Reflection Agent] 无候选结果，跳过分析")
         return {
             "skill": "",
             "improvement_suggestion": "",
+            "improvement_plan": {},
         }
 
     llm = _get_llm_client()
@@ -66,10 +68,12 @@ def reflection_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
         melody_tokens=melody_tokens,
         candidate_results=candidate_results,
         existing_skills=existing_skills,
+        global_best_result=global_best_result,
     )
 
     skill = analysis.get("skill", "")
     suggestion = analysis.get("suggestion", "")
+    plan = analysis.get("plan", {})
 
     # 沉淀经验到知识库
     if skill:
@@ -92,16 +96,19 @@ def reflection_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
             "top_score": top_score,
             "bottom_score": bottom_score,
             "existing_skills_count": len(existing_skills),
+            "global_best_score": global_best_result.get("score", float("-inf")),
         },
         "output": {
             "skill": skill,
             "suggestion": suggestion[:300] if suggestion else "",
+            "plan": plan,
         },
     }
 
     return {
         "skill": skill,
         "improvement_suggestion": suggestion,
+        "improvement_plan": plan,
         "skill_library": memory.get_all(),
         "history": state.get("history", []) + [history_entry],
     }

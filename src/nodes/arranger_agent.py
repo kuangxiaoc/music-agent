@@ -15,6 +15,14 @@ from src.tools.midi_converter import REMIConverter
 _llm_client = None
 
 
+def _candidate_strategy(candidate_index: int, num_candidates: int) -> str:
+    if num_candidates <= 1 or candidate_index == 0:
+        return "conservative"
+    if candidate_index == num_candidates - 1:
+        return "exploratory"
+    return "balanced"
+
+
 def _get_llm_client() -> LLMClient:
     global _llm_client
     if _llm_client is None:
@@ -29,6 +37,7 @@ def arranger_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
     bars = state.get("bars", 8)
     melody_tempo = state.get("melody_tempo", 120)
     improvement_suggestion = state.get("improvement_suggestion", "")
+    improvement_plan = state.get("improvement_plan", {})
     skill_library = state.get("skill_library", [])
     iteration_count = state.get("iteration_count", 0)
     num_candidates = state.get("num_candidates", 3)
@@ -49,6 +58,7 @@ def arranger_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
 
     candidates: List[Dict[str, Any]] = []
     for candidate_index in range(num_candidates):
+        strategy = _candidate_strategy(candidate_index, num_candidates)
         acc_tokens = llm.generate_accompaniment(
             melody_tokens=melody_tokens,
             feedback=improvement_suggestion if improvement_suggestion else None,
@@ -56,14 +66,17 @@ def arranger_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
             bars=bars,
             existing_accompaniment=best_accompaniment if best_accompaniment else None,
             candidate_index=candidate_index,
+            candidate_strategy=strategy,
+            improvement_plan=improvement_plan if improvement_plan else None,
         )
         midi_path = os.path.join(output_dir, f"candidate_r{iteration_count}_c{candidate_index}.mid")
         converter.remi_to_midi(acc_tokens, midi_path)
-        print(f"[Arranger Agent] 候选 {candidate_index} 已保存: {midi_path}")
+        print(f"[Arranger Agent] 候选 {candidate_index} ({strategy}) 已保存: {midi_path}")
 
         candidates.append(
             {
                 "index": candidate_index,
+                "strategy": strategy,
                 "tokens": acc_tokens,
                 "midi_path": midi_path,
             }
@@ -76,11 +89,13 @@ def arranger_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
         "input": {
             "skill_library": skill_library[-3:] if skill_library else [],  # 最近3条经验
             "improvement_suggestion": improvement_suggestion[:200] if improvement_suggestion else None,
+            "improvement_plan": improvement_plan,
         },
         "output": {
             "candidates": [
                 {
                     "index": c["index"],
+                    "strategy": c["strategy"],
                     "midi_path": c["midi_path"],
                     "tokens_preview": c["tokens"][:200],
                 }

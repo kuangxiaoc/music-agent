@@ -20,6 +20,7 @@ from src.nodes.critic_agent import critic_agent_node
 from src.nodes.melody_agent import melody_agent_node
 from src.nodes.reflection_agent import reflection_agent_node
 from src.state import MusicStudioState, create_initial_state
+from src.tools.memory_store import MemoryStore
 
 
 def should_continue(state: MusicStudioState) -> Literal["end", "continue"]:
@@ -99,8 +100,10 @@ class MusicStudio:
         desc = re.sub(r"[^\u4e00-\u9fa5a-zA-Z0-9]", "", prompt)[:10]
         output_dir = os.path.join(config.OUTPUT_DIR, f"{timestamp}_{desc or 'compose'}")
         os.makedirs(output_dir, exist_ok=True)
+        initial_skill_library = MemoryStore().get_all()
 
         print(f"输出目录: {output_dir}")
+        print(f"初始知识库条数: {len(initial_skill_library)}")
         print("=" * 60)
 
         initial_state = create_initial_state(
@@ -111,15 +114,21 @@ class MusicStudio:
             melody_file=melody_file,
             start_bar=start_bar,
             num_candidates=num_candidates,
+            skill_library=initial_skill_library,
         )
 
         result = self.app.invoke(initial_state)
+        final_candidate = result.get("global_best_result") or result.get("round_best_result") or {}
+        final_acc_midi_path = final_candidate.get("midi_path", result["acc_midi_path"])
+        final_score = final_candidate.get("score", result["current_score"])
+        final_candidate_index = final_candidate.get("index", result["selected_candidate_index"])
+        final_candidate_iteration = final_candidate.get("iteration")
 
         # 先生成合并 MIDI
         final_midi_path = os.path.join(output_dir, "final_combined.mid")
         try:
             melody_pm = pretty_midi.PrettyMIDI(result["melody_midi_path"])
-            acc_pm = pretty_midi.PrettyMIDI(result["acc_midi_path"])
+            acc_pm = pretty_midi.PrettyMIDI(final_acc_midi_path)
             combined = pretty_midi.PrettyMIDI()
 
             for inst in melody_pm.instruments:
@@ -167,15 +176,17 @@ class MusicStudio:
             "summary": {
                 "prompt": prompt,
                 "bars": bars,
-                "final_score": result["current_score"],
+                "final_score": final_score,
                 "iteration_count": result["iteration_count"],
                 "skill_library": result.get("skill_library", []),
+                "global_best_iteration": final_candidate_iteration,
+                "global_best_candidate_index": final_candidate_index,
             },
             "melody": melody_info,
             "workflow": workflow_records,
             "final_output": {
                 "melody_midi": result["melody_midi_path"],
-                "accompaniment_midi": result["acc_midi_path"],
+                "accompaniment_midi": final_acc_midi_path,
                 "combined_midi": final_midi_path,
             },
         }
@@ -189,13 +200,15 @@ class MusicStudio:
         print("=" * 60)
         print(f"旋律来源: {result['melody_source_file']}")
         print(f"起始小节: {result['source_start_bar']}")
-        print(f"最终分数: {result['current_score']:.4f}")
+        print(f"最终分数: {final_score:.4f}")
         print(f"候选轮数: {result['iteration_count']}")
-        print(f"最终候选索引: {result['selected_candidate_index']}")
+        print(f"最终候选索引: {final_candidate_index}")
+        if final_candidate_iteration is not None:
+            print(f"最佳候选来自第: {final_candidate_iteration + 1} 轮")
         if final_midi_path:
             print(f"合并 MIDI: {final_midi_path}")
         print(f"旋律 MIDI: {result['melody_midi_path']}")
-        print(f"伴奏 MIDI: {result['acc_midi_path']}")
+        print(f"伴奏 MIDI: {final_acc_midi_path}")
         print("=" * 60)
 
         return result

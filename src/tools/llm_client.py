@@ -3,8 +3,10 @@ LLM 客户端封装
 使用 OpenAI 兼容格式调用 Qwen 等模型
 """
 
-from typing import Optional, List, Dict, Any
+import json
 import os
+import re
+from typing import Optional, List, Dict, Any
 
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -76,6 +78,53 @@ class LLMClient:
         
         response = self.client.invoke(messages)
         return response.content
+
+    def _extract_json_block(self, text: str) -> Dict[str, Any]:
+        """
+        尝试从模型输出中提取 JSON 对象。
+        """
+        fenced_match = re.search(r"```json\s*(\{.*?\})\s*```", text, re.S)
+        if fenced_match:
+            return json.loads(fenced_match.group(1))
+
+        object_match = re.search(r"(\{.*\})", text, re.S)
+        if object_match:
+            return json.loads(object_match.group(1))
+
+        raise ValueError("模型输出中未找到可解析的 JSON 对象")
+
+    def _string_list(self, value: Any) -> List[str]:
+        if not isinstance(value, list):
+            return []
+        return [str(item).strip() for item in value if str(item).strip()]
+
+    def _format_improvement_plan(self, plan: Optional[Dict[str, Any]]) -> str:
+        """
+        将结构化改进计划格式化为给生成器看的文本。
+        """
+        if not plan:
+            return ""
+
+        lines: List[str] = []
+        preserve = self._string_list(plan.get("preserve"))
+        adjust = self._string_list(plan.get("adjust"))
+        avoid = self._string_list(plan.get("avoid"))
+        evidence = self._string_list(plan.get("evidence"))
+
+        if preserve:
+            lines.append("保留要点：")
+            lines.extend(f"- {item}" for item in preserve[:3])
+        if adjust:
+            lines.append("调整要点：")
+            lines.extend(f"- {item}" for item in adjust[:3])
+        if avoid:
+            lines.append("避免事项：")
+            lines.extend(f"- {item}" for item in avoid[:3])
+        if evidence:
+            lines.append("评分证据：")
+            lines.extend(f"- {item}" for item in evidence[:3])
+
+        return "\n".join(lines)
     
     def generate_melody(self, prompt: str, bars: int = 8) -> str:
         """
@@ -155,6 +204,8 @@ Bar_None Position_0 Pitch_60 Duration_8 Position_8 Pitch_64 Duration_8 ...
         bars: int = 8,
         existing_accompaniment: Optional[str] = None,
         candidate_index: Optional[int] = None,
+        candidate_strategy: Optional[str] = None,
+        improvement_plan: Optional[Dict[str, Any]] = None,
     ) -> str:
         """
         生成伴奏 REMI tokens
@@ -182,25 +233,46 @@ Bar_None Position_0 Pitch_60 Duration_8 Position_8 Pitch_64 Duration_8 ...
 1. 伴奏要与旋律和谐，注意和声进行
 2. 节奏要配合旋律，避免冲突
 3. 输出纯 REMI token 序列，不要有其他解释文字
-4. 控制在指定的小节数内"""
+4. 控制在指定的小节数内
+5. 如果提供了当前最优伴奏与改进计划，请优先保留已经被评分证明有效的结构，只做必要改动"""
 
         user_prompt = f"旋律 REMI 序列：\n{melody_tokens}\n\n"
         user_prompt += f"请为这段 {bars} 小节的旋律创作伴奏。"
 
         if existing_accompaniment:
-            user_prompt += f"\n\n当前最优伴奏（请基于它继续改进，而不是完全照抄）：\n{existing_accompaniment}"
+            user_prompt += (
+                "\n\n当前历史最优伴奏（请以它为基础微调，优先保留已被评分证明有效的节奏骨架、"
+                f"音区关系和与旋律的呼应位置）：\n{existing_accompaniment}"
+            )
         
         if skills:
             user_prompt += f"\n\n参考经验：\n" + "\n".join(f"- {s}" for s in skills)
         
+        plan_text = self._format_improvement_plan(improvement_plan)
+        if plan_text:
+            user_prompt += f"\n\n结构化改进计划：\n{plan_text}"
+
         if feedback:
             user_prompt += f"\n\n上一轮反馈（请针对改进）：\n{feedback}"
 
-        if candidate_index is not None:
-            user_prompt += (
-                f"\n\n这是本轮第 {candidate_index + 1} 个候选。"
-                "请与常规方案保持明显差异，给出一个独立可比较的伴奏版本。"
-            )
+        if candidate_index is not None and candidate_strategy:
+            user_prompt += f"\n\n这是本轮第 {candidate_index + 1} 个候选，策略为：{candidate_strategy}。"
+
+        strategy_instructions = {
+            "conservative": (
+                "尽量保留当前历史最优伴奏的整体结构，只在少数明显问题位置做局部修正。"
+                "不要为了制造差异而推翻已经高分的设计。"
+            ),
+            "balanced": (
+                "保留当前历史最优伴奏的核心方向，同时对和声连接、节奏呼应和局部音区做中等幅度优化。"
+            ),
+            "exploratory": (
+                "可以做更大胆的重写，但仍需保留当前历史最优伴奏中已经验证有效的主干关系，"
+                "不要完全脱离它。"
+            ),
+        }
+        if candidate_strategy in strategy_instructions:
+            user_prompt += f"\n{strategy_instructions[candidate_strategy]}"
         
         return self.chat(user_prompt, system_prompt=system_prompt)
     
@@ -296,7 +368,8 @@ both
         melody_tokens: str,
         candidate_results: List[Dict[str, Any]],
         existing_skills: Optional[List[str]] = None,
-    ) -> Dict[str, str]:
+        global_best_result: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         """
         分析多个伴奏候选的评分差异，总结经验并给出改进建议
         
@@ -306,72 +379,102 @@ both
             existing_skills: 已有的经验列表
         
         Returns:
-            {"skill": "总结的经验", "suggestion": "具体改进建议"}
+            {
+                "skill": "总结的经验",
+                "suggestion": "给下一轮的文字建议",
+                "plan": {
+                    "preserve": [...],
+                    "adjust": [...],
+                    "avoid": [...],
+                    "evidence": [...]
+                }
+            }
         """
-        system_prompt = """你是一位资深音乐制作人。请分析以下伴奏候选的评分差异。
+        system_prompt = """你是一位资深音乐制作人和实验分析员。请根据旋律、候选伴奏和评分结果，提炼真正能帮助下一轮提高分数的改写计划。
 
-你需要：
-1. 对比旋律和各候选伴奏的音乐特征
-2. 分析为什么某些候选分数更高
-3. 总结一条通用的编曲经验（简洁，一句话）
-4. 给出下一轮的具体改进建议
+你的目标不是输出泛泛的音乐理论，而是回答：
+1. 当前最高分样本到底哪些地方值得保留。
+2. 与低分样本相比，哪些具体差异更可能影响评分。
+3. 下一轮应怎样在保留高分特征的前提下继续优化。
 
-分析维度：
-- 音符密度：伴奏是否足够丰富
-- 音高区域：伴奏与旋律是否在同一音区竞争
-- 节奏配合：伴奏节奏是否与旋律互补
-- 和声进行：和弦是否与旋律音协调
+请严格输出 JSON 对象，不要输出任何额外文字，格式如下：
+{
+  "skill": "一句可复用的经验，必须具体且可执行",
+  "preserve": ["下一轮必须保留的要点1", "要点2"],
+  "adjust": ["下一轮优先调整的点1", "点2"],
+  "avoid": ["下一轮要避免的错误1", "错误2"],
+  "evidence": ["基于分数差异的证据1", "证据2"],
+  "suggestion": "2到4句的具体改写建议，必须明确说明保留什么、修改什么、避免什么"
+}
 
-输出格式（严格按此格式）：
-【经验】
-<一条编曲经验，一句话>
-
-【建议】
-<针对当前旋律的具体改进建议，2-3句话>"""
+要求：
+- 如果历史最优样本比分当前轮所有候选都高，优先解释为什么应继续沿用历史最优样本。
+- `preserve` / `adjust` / `avoid` / `evidence` 至少各写 1 条。
+- 不要写空字符串，不要只写“注意和声”“注意音区”这种泛化表述。"""
 
         # 构建候选信息
         candidates_info = []
         for c in sorted(candidate_results, key=lambda x: x["score"], reverse=True):
             candidates_info.append(
                 f"候选 {c['index']} | 分数: {c['score']:.4f}\n"
+                f"problem_bars: {c.get('problem_bars', [])}\n"
+                f"prefix_delta_wrong: {[round(value, 4) for value in c.get('prefix_delta_wrong', [])[:8]]}\n"
                 f"伴奏: {c['tokens'][:500]}{'...' if len(c['tokens']) > 500 else ''}"
             )
         
         user_prompt = f"【旋律 REMI】\n{melody_tokens[:800]}{'...' if len(melody_tokens) > 800 else ''}\n\n"
         user_prompt += "【候选伴奏及评分】\n" + "\n\n".join(candidates_info) + "\n\n"
+
+        if global_best_result:
+            user_prompt += (
+                "【历史最优伴奏】\n"
+                f"分数: {global_best_result.get('score', 0.0):.4f}\n"
+                f"来自第 {global_best_result.get('iteration', 0) + 1} 轮候选 {global_best_result.get('index', -1)}\n"
+                f"problem_bars: {global_best_result.get('problem_bars', [])}\n"
+                f"prefix_delta_wrong: {[round(value, 4) for value in global_best_result.get('prefix_delta_wrong', [])[:8]]}\n"
+                f"伴奏: {str(global_best_result.get('tokens', ''))[:500]}\n\n"
+            )
         
         if existing_skills:
             user_prompt += "【已有经验】\n" + "\n".join(f"- {s}" for s in existing_skills[-5:]) + "\n\n"
         
-        user_prompt += "请分析评分差异，输出经验和建议："
+        user_prompt += "请分析评分差异，输出 JSON："
         
         response = self.chat(user_prompt, system_prompt=system_prompt)
-        
-        # 解析响应
-        skill = ""
-        suggestion = ""
-        
-        lines = response.strip().split('\n')
-        current_section = None
-        
-        for line in lines:
-            line = line.strip()
-            if "【经验】" in line or "经验" in line[:5]:
-                current_section = "skill"
-                continue
-            elif "【建议】" in line or "建议" in line[:5]:
-                current_section = "suggestion"
-                continue
-            
-            if current_section == "skill" and line:
-                skill = line
-            elif current_section == "suggestion" and line:
-                if suggestion:
-                    suggestion += " " + line
-                else:
-                    suggestion = line
-        
+
+        try:
+            parsed = self._extract_json_block(response)
+        except (ValueError, json.JSONDecodeError):
+            parsed = {}
+
+        skill = str(parsed.get("skill", "")).strip()
+        preserve = self._string_list(parsed.get("preserve"))
+        adjust = self._string_list(parsed.get("adjust"))
+        avoid = self._string_list(parsed.get("avoid"))
+        evidence = self._string_list(parsed.get("evidence"))
+        suggestion = str(parsed.get("suggestion", "")).strip()
+
+        if not suggestion:
+            suggestion_parts: List[str] = []
+            if preserve:
+                suggestion_parts.append("保留：" + "；".join(preserve[:2]))
+            if adjust:
+                suggestion_parts.append("调整：" + "；".join(adjust[:2]))
+            if avoid:
+                suggestion_parts.append("避免：" + "；".join(avoid[:2]))
+            suggestion = "。".join(suggestion_parts)
+
+        if not skill:
+            best_score = max((c.get("score", float("-inf")) for c in candidate_results), default=float("-inf"))
+            skill = f"优先保留评分 {best_score:.4f} 候选中已验证有效的音区与节奏关系，再做局部修正。"
+
         return {
             "skill": skill,
             "suggestion": suggestion,
+            "plan": {
+                "preserve": preserve,
+                "adjust": adjust,
+                "avoid": avoid,
+                "evidence": evidence,
+            },
         }

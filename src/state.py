@@ -24,6 +24,8 @@ class MusicStudioState(TypedDict):
     melody_tempo: float  # 旋律的 tempo (BPM)
     candidate_results: List[Dict[str, Any]]  # 当前轮候选评分结果
     selected_candidate_index: int  # 当前轮选中的候选索引
+    round_best_result: Dict[str, Any]  # 当前轮最佳候选
+    global_best_result: Dict[str, Any]  # 历史全局最佳候选
     
     # ========== 评分结果 ==========
     current_score: float  # 当前匹配分数
@@ -34,6 +36,7 @@ class MusicStudioState(TypedDict):
     skill_library: List[str]  # 编曲经验知识库
     skill: str  # 本轮总结的经验
     improvement_suggestion: str  # 给下一轮的改进建议
+    improvement_plan: Dict[str, Any]  # 结构化改进计划
     
     # ========== 流程控制 ==========
     iteration_count: int  # 当前迭代次数
@@ -59,6 +62,7 @@ def create_initial_state(
     melody_file: str = "",
     start_bar: int = -1,
     num_candidates: int = 3,
+    skill_library: Optional[List[str]] = None,
 ) -> MusicStudioState:
     """
     创建初始状态
@@ -77,16 +81,19 @@ def create_initial_state(
         melody_tempo=120.0,
         candidate_results=[],
         selected_candidate_index=-1,
+        round_best_result={},
+        global_best_result={},
         
         # 评分结果
-        current_score=0.0,
+        current_score=float("-inf"),
         problem_bars=[],
         prefix_delta_wrong=[],
         
         # 反思与知识库
-        skill_library=[],
+        skill_library=skill_library or [],
         skill="",
         improvement_suggestion="",
+        improvement_plan={},
         
         # 流程控制
         iteration_count=0,

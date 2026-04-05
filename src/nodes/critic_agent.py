@@ -61,10 +61,26 @@ def critic_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
     scored_candidates.sort(key=lambda item: item["score"], reverse=True)
     best_candidate = scored_candidates[0]
     selected_candidate_index = best_candidate["index"]
+    round_best_result = {
+        **best_candidate,
+        "iteration": iteration_count,
+    }
+    previous_global_best = state.get("global_best_result", {})
+    previous_global_score = previous_global_best.get("score", float("-inf"))
+    is_new_global_best = best_candidate["score"] > previous_global_score
+    global_best_result = round_best_result if is_new_global_best else previous_global_best
 
     print("[Critic Agent] 当前轮排序:")
     for rank, candidate in enumerate(scored_candidates, start=1):
         print(f"  {rank}. 候选 {candidate['index']} -> {candidate['score']:.4f}")
+    if is_new_global_best:
+        print(f"[Critic Agent] 历史最优已更新 -> 候选 {best_candidate['index']} ({best_candidate['score']:.4f})")
+    else:
+        print(
+            "[Critic Agent] 当前轮未超过历史最优，继续保留 "
+            f"第 {previous_global_best.get('iteration', 0) + 1} 轮候选 {previous_global_best.get('index', -1)} "
+            f"({previous_global_best.get('score', float('-inf')):.4f})"
+        )
 
     # 构建简化的 history_entry
     history_entry = {
@@ -81,19 +97,26 @@ def critic_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
             ],
             "selected_index": selected_candidate_index,
             "selected_score": best_candidate["score"],
+            "global_best_index": global_best_result.get("index", -1),
+            "global_best_score": global_best_result.get("score", float("-inf")),
+            "global_best_iteration": global_best_result.get("iteration"),
+            "is_new_global_best": is_new_global_best,
         },
     }
 
     dedup_warnings = list(dict.fromkeys(all_warnings))
+    best_result = global_best_result
 
     return {
-        "acc_tokens": best_candidate["tokens"],
-        "acc_midi_path": best_candidate["midi_path"],
-        "current_score": best_candidate["score"],
-        "problem_bars": best_candidate["problem_bars"],
-        "prefix_delta_wrong": best_candidate["prefix_delta_wrong"],
+        "acc_tokens": best_result["tokens"],
+        "acc_midi_path": best_result["midi_path"],
+        "current_score": best_result["score"],
+        "problem_bars": best_result["problem_bars"],
+        "prefix_delta_wrong": best_result["prefix_delta_wrong"],
         "candidate_results": scored_candidates,
         "selected_candidate_index": selected_candidate_index,
+        "round_best_result": round_best_result,
+        "global_best_result": global_best_result,
         "warnings": dedup_warnings,
         "iteration_count": iteration_count + 1,
         "candidate_round": iteration_count + 1,
