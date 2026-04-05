@@ -6,12 +6,10 @@
 import os
 from typing import Any, Dict, List
 
-from src.tools.feedback_generator import FeedbackGenerator
 from src.tools.scorer_wrapper import ScorerWrapper
 
 
 _scorer = None
-_feedback_generator = None
 
 
 def _get_scorer() -> ScorerWrapper:
@@ -21,14 +19,12 @@ def _get_scorer() -> ScorerWrapper:
     return _scorer
 
 
-def _get_feedback_generator() -> FeedbackGenerator:
-    global _feedback_generator
-    if _feedback_generator is None:
-        _feedback_generator = FeedbackGenerator()
-    return _feedback_generator
-
-
 def critic_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    评分节点：对候选伴奏打分并排序
+    
+    只负责评分，不做分析。分析由 Reflection Agent 完成。
+    """
     print("\n[Critic Agent] 正在评估伴奏候选...")
 
     melody_midi_path = state["melody_midi_path"]
@@ -36,7 +32,6 @@ def critic_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
     iteration_count = state.get("iteration_count", 0)
 
     scorer = _get_scorer()
-    feedback_gen = _get_feedback_generator()
 
     if not os.path.exists(melody_midi_path):
         raise FileNotFoundError(f"旋律 MIDI 文件不存在: {melody_midi_path}")
@@ -71,11 +66,6 @@ def critic_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
     for rank, candidate in enumerate(scored_candidates, start=1):
         print(f"  {rank}. 候选 {candidate['index']} -> {candidate['score']:.4f}")
 
-    feedback_report = feedback_gen.format_candidate_comparison(
-        candidate_results=scored_candidates,
-        selected_candidate_index=selected_candidate_index,
-    )
-
     history_entry = {
         "iteration": iteration_count,
         "stage": "critic",
@@ -101,7 +91,6 @@ def critic_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
         "current_score": best_candidate["score"],
         "problem_bars": best_candidate["problem_bars"],
         "prefix_delta_wrong": best_candidate["prefix_delta_wrong"],
-        "feedback_report": feedback_report,
         "candidate_results": scored_candidates,
         "selected_candidate_index": selected_candidate_index,
         "warnings": dedup_warnings,

@@ -2,155 +2,197 @@
 
 ## 项目概述
 
-本项目实现了一个基于大语言模型（LLM）和多智能体协作的符号音乐创作系统。系统采用 LangGraph 框架构建多智能体工作流，通过迭代优化的方式生成旋律与伴奏，并利用深度学习评分模型进行质量评估。
+当前默认版本聚焦一个更简单、更稳的首版工作流：
 
-## 系统架构
+固定现成旋律的 8 小节片段 -> 每轮生成 3 个伴奏候选 -> 用 `student_match_scorer` 打分 -> 按 `aggregated_score` 排序 -> 仅基于最佳伴奏继续改进下一轮。
 
-### 核心智能体
+这版默认不再同时生成旋律和伴奏，也不再依赖复杂的反思路由来决定“改旋律还是改伴奏”。
 
-| 智能体 | 职责 |
-|--------|------|
-| **Melody Agent** | 根据用户提示生成或修改旋律 |
-| **Arranger Agent** | 为旋律编配伴奏 |
-| **Critic Agent** | 评估旋律-伴奏匹配度，定位问题小节 |
-| **Reflection Agent** | 分析问题，总结经验，判断问题归属 |
+## 默认工作流
 
-### 工作流程
-
-```
-用户提示 → [Melody] → [Arranger] → [Critic] → 达标?
-                                              ↓
-                                         不达标 → [Reflection] → [Router]
-                                                                     ↓
-                                              ┌────────────────────────┴────────────────────────┐
-                                              ↓                                                 ↓
-                                    问题在旋律/两者                                     问题在伴奏
-                                              ↓                                                 ↓
-                                    [Melody] → [Arranger]                              [Arranger]
-                                              ↓                                                 ↓
-                                        [Critic] ←─────────────────────────────────────────┘
+```text
+现成旋律片段
+    ↓
+[Melody Agent] 加载 melody_example 或指定 MIDI 的 8 小节片段
+    ↓
+[Arranger Agent] 每轮生成 3 个伴奏候选
+    ↓
+[Critic Agent] 分别评分并按 aggregated_score 排序
+    ↓
+保留当前最佳候选
+    ↓
+如未达到最大轮数，仅继续改伴奏
 ```
 
-### 技术栈
+## 当前设计原则
 
-- **框架**: LangGraph（多智能体工作流编排）
-- **LLM**: 通义千问（Qwen）兼容 OpenAI 格式
-- **音乐表示**: REMI Token 格式
-- **评分模型**: CNN-GRU 对比学习模型（已训练）
-- **MIDI 处理**: pretty_midi, miditok
+- 默认只做“现成旋律 -> 生成伴奏”
+- 每轮固定生成多个候选，再按分数比较，不做单样本硬迭代
+- `problem_bars` 和 `prefix_delta_wrong` 只作为诊断参考，不作为自动决策依据
+- `Velocity` 不再作为 LLM 输出协议的一部分
+- REMI 默认协议现在只要求：`Bar_None`、`Position_X`、`Pitch_X`、`Duration_X`
 
-## 核心模块
+## REMI 表示
 
-### 1. 音乐生成
+当前生成协议示例：
 
-采用 REMI (Revamped MIDI-derived) 事件序列格式表示音乐：
-
-```
-Bar_None Position_0 Pitch_60 Velocity_80 Duration_8 Position_8 Pitch_64 ...
+```text
+Bar_None Position_0 Pitch_60 Duration_8 Position_8 Pitch_64 Duration_8
 ```
 
-- `Bar`: 小节标记
-- `Position`: 小节内位置 (0-15)
-- `Pitch`: MIDI 音高 (0-127)
-- `Velocity`: 力度
-- `Duration`: 时值
+字段含义：
 
-### 2. 匹配度评分
+- `Bar_None`：小节开始
+- `Position_X`：小节内位置，默认 0-15
+- `Pitch_X`：MIDI 音高
+- `Duration_X`：时值
 
-使用预训练的 CNN-GRU 对比学习模型评估旋律与伴奏的匹配程度：
+说明：
 
-- 输入：旋律 MIDI + 伴奏 MIDI
-- 输出：
-  - `aggregated_score`: 总匹配分数
-  - `prefix_delta_wrong`: 每小节增量贡献
-  - `problem_bars`: 问题小节定位
+- LLM 提示词中不再要求输出 `Velocity_*`
+- MIDI 转换层仍兼容旧格式；如果输入 token 中没有力度，会自动使用默认力度 `80`
 
-### 3. 经验积累
+## 评分说明
 
-系统维护持久化的经验库（`memory/skill_library.json`），在多次运行中持续积累编曲经验：
+评分模块位于 [student_match_scorer](./student_match_scorer)，核心输出包括：
 
-```json
-[
-  "当旋律在高音区活跃时，伴奏应避免同时在相同音区竞争",
-  "和弦转换时注意声部连接，避免平行五度",
-  "快速旋律段落中，伴奏节奏应适当简化"
-]
-```
+- `aggregated_score`：候选排序的主依据
+- `prefix_delta_wrong`：每小节增量贡献，仅供诊断
+- `problem_bars`：低贡献小节定位，仅供诊断
 
-## 输出结构
+使用建议：
 
-每次运行生成独立的输出目录：
-
-```
-output/20260403_153840_写一段欢快的C大调/
-├── melody.mid              # 旋律 MIDI
-├── accompaniment_iter0.mid # 伴奏（第0轮）
-├── accompaniment_iter1.mid # 伴奏（第1轮，如有迭代）
-├── final_combined.mid      # 合并版 MIDI（旋律+伴奏）
-└── history.json            # 迭代历史记录
-```
-
-## 关键特性
-
-1. **智能路由**: Reflection Agent 判断问题归属，自动选择修改旋律或伴奏
-2. **迭代优化**: 通过评分-反思-修改循环持续提升质量
-3. **经验积累**: 跨会话持久化编曲经验，持续学习
-4. **问题定位**: 精确定位匹配度低的小节，针对性改进
-
-## 配置参数
-
-| 参数 | 默认值 | 说明 |
-|------|--------|------|
-| `SCORE_THRESHOLD` | 0.8 | 目标匹配分数阈值 |
-| `MAX_ITERATIONS` | 5 | 最大迭代次数 |
-| `WINDOW_BARS` | 8 | 评分窗口大小 |
-| `PROBLEM_BAR_THRESHOLD` | 0.1 | 问题小节判定阈值 |
+- 比较同一条旋律下多个伴奏候选时，优先看 `aggregated_score`
+- 不要把 `problem_bars` 或 `prefix_delta_wrong` 当作绝对真值
+- 目前默认流程不再用 `SCORE_THRESHOLD=0.8` 作为停止条件，停止条件是“达到最大候选轮数”
 
 ## 运行方式
 
+### 1. 安装依赖
+
 ```bash
-# 安装依赖
 pip install -r requirements.txt
-
-# 配置 API Key（编辑 config.py）
-LLM_API_KEY = "your-api-key"
-
-# 运行
-python main.py --prompt "写一段欢快的C大调旋律" --bars 8
 ```
+
+### 2. 配置模型访问
+
+当前 LLM 配置在 [config.py](./config.py) 中。
+
+### 3. 运行默认流程
+
+不指定旋律时，会从 [melody_example](./melody_example) 随机选择一个 MIDI 文件，并随机截取合法的 8 小节片段：
+
+```bash
+python3 main.py
+```
+
+指定伴奏风格提示：
+
+```bash
+python3 main.py \
+  --prompt "写一个清晰、律动感强的流行钢琴伴奏"
+```
+
+指定旋律文件，并随机截取其中一个合法 8 小节片段：
+
+```bash
+python3 main.py \
+  --melody-file melody_example/song244_melody_only.mid
+```
+
+指定旋律文件和起始小节：
+
+```bash
+python3 main.py \
+  --melody-file melody_example/song244_melody_only.mid \
+  --start-bar 0
+```
+
+调整每轮候选数和总轮数：
+
+```bash
+python3 main.py \
+  --num-candidates 3 \
+  --max-iterations 5
+```
+
+## CLI 参数
+
+| 参数 | 默认值 | 说明 |
+|------|--------|------|
+| `--prompt` | `为这段旋律写一个明快的流行风格伴奏` | 伴奏生成提示 |
+| `--bars` | `8` | 片段长度，当前默认按 8 小节使用 |
+| `--melody-file` | 空 | 指定现成旋律 MIDI；不传则从 `melody_example/` 随机选 |
+| `--start-bar` | `-1` | 指定起始小节；不传则随机截取合法片段 |
+| `--num-candidates` | `3` | 每轮伴奏候选数量 |
+| `--max-iterations` | `5` | 最大候选轮数 |
+
+## 输出结构
+
+每次运行都会创建一个独立输出目录：
+
+```text
+output/<timestamp>_<prompt>/
+├── melody.mid                  # 固定旋律片段
+├── candidate_r0_c0.mid         # 第 0 轮候选 0
+├── candidate_r0_c1.mid         # 第 0 轮候选 1
+├── candidate_r0_c2.mid         # 第 0 轮候选 2
+├── candidate_r1_c0.mid         # 后续轮候选
+├── final_combined.mid          # 最终旋律+伴奏合并 MIDI
+└── history.json                # 运行历史与候选评分记录
+```
+
+`history.json` 中会记录：
+
+- 本次 prompt
+- 实际使用的旋律源文件
+- 旋律片段起始小节
+- 每轮所有候选的分数
+- 每轮被保留的最佳候选
+- 最终输出 MIDI 路径
 
 ## 项目结构
 
-```
+```text
 .
-├── config.py                 # 配置文件
-├── main.py                   # 主入口
-├── requirements.txt          # 依赖
-├── memory/
-│   └── skill_library.json    # 经验库
-├── output/                   # 输出目录
+├── README.md
+├── config.py
+├── main.py
+├── requirements.txt
+├── melody_example/             # 现成旋律素材
+├── output/                     # 运行输出
 ├── src/
-│   ├── state.py              # 状态定义
-│   ├── graph.py              # LangGraph 工作流
-│   ├── nodes/                # 智能体节点
-│   │   ├── melody_agent.py
-│   │   ├── arranger_agent.py
-│   │   ├── critic_agent.py
-│   │   └── reflection_agent.py
-│   └── tools/                # 工具模块
+│   ├── graph.py                # 默认 LangGraph 工作流
+│   ├── state.py                # 状态定义
+│   ├── nodes/
+│   │   ├── melody_agent.py     # 加载固定旋律片段
+│   │   ├── arranger_agent.py   # 生成多候选伴奏
+│   │   ├── critic_agent.py     # 评分排序
+│   │   └── reflection_agent.py # 旧实验代码，非默认路径
+│   └── tools/
 │       ├── llm_client.py
+│       ├── melody_loader.py
 │       ├── midi_converter.py
 │       ├── scorer_wrapper.py
-│       ├── feedback_generator.py
-│       └── memory_store.py
-└── student_match_scorer/     # 评分模型
-    ├── checkpoints/
-    └── mel_acc_student/
+│       └── feedback_generator.py
+└── student_match_scorer/       # 评分模型与独立 README
 ```
 
-## 论文贡献点
+## student_match_scorer
 
-1. **架构创新**: 提出基于 LangGraph 的多智能体音乐创作框架，实现生成-评估-反思的闭环优化
-2. **智能路由**: 设计问题归属判断机制，支持旋律和伴奏的协同迭代
-3. **经验积累**: 实现跨会话的编曲经验持久化与复用
-4. **实验可追溯**: 完整记录迭代历史，支持消融实验和可视化分析
+评分器子模块有独立文档，见：
+
+- [student_match_scorer/README.md](./student_match_scorer/README.md)
+
+它负责：
+
+- 读取旋律 MIDI 与伴奏 MIDI
+- 输出 `aggregated_score`
+- 提供窗口级和小节级诊断信息
+
+## 当前限制
+
+- 默认流程目前只支持“固定旋律 -> 生成伴奏”
+- 片段长度虽然保留了 `--bars` 参数，但当前设计和评分配置主要围绕 8 小节
+- 根流程不再使用记忆库作为核心机制
+- `reflection_agent.py` 仍在仓库中，但不是默认工作流的一部分

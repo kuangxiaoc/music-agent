@@ -9,16 +9,14 @@ from typing import TypedDict, List, Dict, Any, Optional
 class MusicStudioState(TypedDict):
     """
     多智能体音乐工作室的全局状态
-    
-    所有智能体都在不断读取和修改这个全局字典
     """
     
     # ========== 输入 ==========
-    prompt: str  # 用户的初始创作提示（如"写一段欢快的C大调旋律"）
+    prompt: str  # 伴奏创作提示
     
     # ========== 生成内容 ==========
-    melody_tokens: str  # 生成的旋律 REMI token 序列
-    acc_tokens: str  # 生成的伴奏 REMI token 序列
+    melody_tokens: str  # 旋律 REMI token 序列
+    acc_tokens: str  # 伴奏 REMI token 序列
     melody_midi_path: str  # 旋律 MIDI 文件路径
     acc_midi_path: str  # 伴奏 MIDI 文件路径
     melody_source_file: str  # 旋律来源文件
@@ -28,21 +26,20 @@ class MusicStudioState(TypedDict):
     
     # ========== 评分结果 ==========
     current_score: float  # 当前匹配分数
-    problem_bars: List[int]  # 问题小节索引列表
-    prefix_delta_wrong: List[float]  # 每小节增量分数
-    feedback_report: str  # 反馈报告（文字描述）
+    problem_bars: List[int]  # 问题小节索引（仅供参考）
+    prefix_delta_wrong: List[float]  # 每小节增量分数（仅供参考）
     
-    # ========== 记忆库 ==========
-    skill_library: List[str]  # 编曲经验库（持久化存储）
+    # ========== 反思与知识库 ==========
+    skill_library: List[str]  # 编曲经验知识库
+    skill: str  # 本轮总结的经验
+    improvement_suggestion: str  # 给下一轮的改进建议
     
     # ========== 流程控制 ==========
     iteration_count: int  # 当前迭代次数
     max_iterations: int  # 最大迭代次数
-    score_threshold: float  # 目标分数阈值
-    candidate_round: int  # 候选轮次
     num_candidates: int  # 每轮候选数
     
-    # ========== 历史记录（用于论文实验）==========
+    # ========== 历史记录 ==========
     history: List[Dict[str, Any]]  # 每轮迭代的记录
     
     # ========== 其他 ==========
@@ -56,9 +53,7 @@ class MusicStudioState(TypedDict):
 def create_initial_state(
     prompt: str,
     bars: int = 8,
-    skill_library: Optional[List[str]] = None,
     max_iterations: int = 5,
-    score_threshold: float = 0.8,
     output_dir: str = "",
     melody_file: str = "",
     start_bar: int = -1,
@@ -66,16 +61,6 @@ def create_initial_state(
 ) -> MusicStudioState:
     """
     创建初始状态
-    
-    Args:
-        prompt: 创作提示
-        bars: 小节数
-        skill_library: 初始经验库（通常从 MemoryStore 加载）
-        max_iterations: 最大迭代次数
-        score_threshold: 目标分数阈值
-    
-    Returns:
-        初始化的 MusicStudioState
     """
     return MusicStudioState(
         # 输入
@@ -95,16 +80,15 @@ def create_initial_state(
         current_score=0.0,
         problem_bars=[],
         prefix_delta_wrong=[],
-        feedback_report="",
         
-        # 记忆库
-        skill_library=skill_library or [],
+        # 反思与知识库
+        skill_library=[],
+        skill="",
+        improvement_suggestion="",
         
         # 流程控制
         iteration_count=0,
         max_iterations=max_iterations,
-        score_threshold=score_threshold,
-        candidate_round=0,
         num_candidates=num_candidates,
         
         # 历史记录
@@ -117,27 +101,3 @@ def create_initial_state(
         requested_melody_file=melody_file,
         requested_start_bar=start_bar,
     )
-
-
-def record_iteration(
-    state: MusicStudioState,
-    stage: str,
-) -> Dict[str, Any]:
-    """
-    记录当前迭代状态
-    
-    Args:
-        state: 当前状态
-        stage: 阶段名称
-    
-    Returns:
-        迭代记录
-    """
-    record = {
-        "iteration": state["iteration_count"],
-        "stage": stage,
-        "score": state["current_score"],
-        "problem_bars": state["problem_bars"],
-        "skill_count": len(state["skill_library"]),
-    }
-    return record

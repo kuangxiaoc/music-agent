@@ -1,20 +1,19 @@
 """
 反思智能体节点
-负责分析错误并总结经验
+分析候选评分差异，沉淀经验，生成改进建议
 """
 
 import os
-import re
-from typing import Dict, Any
+from typing import Any, Dict, List
 
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-import config
 from src.tools.llm_client import LLMClient
+from src.tools.memory_store import MemoryStore
 
 
-# 初始化客户端（延迟加载）
 _llm_client = None
+_memory_store = None
 
 
 def _get_llm_client() -> LLMClient:
@@ -24,56 +23,73 @@ def _get_llm_client() -> LLMClient:
     return _llm_client
 
 
+def _get_memory_store() -> MemoryStore:
+    global _memory_store
+    if _memory_store is None:
+        _memory_store = MemoryStore()
+    return _memory_store
+
+
 def reflection_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
     """
-    反思智能体节点
+    反思节点：分析候选差异，沉淀经验，生成改进建议
     
-    分析评分反馈，总结编曲经验，判断问题归属，更新经验库
+    输入：
+        - melody_tokens: 旋律 REMI 序列
+        - candidate_results: 候选评分结果
+        - skill_library: 当前知识库
     
-    Args:
-        state: 当前全局状态
-    
-    Returns:
-        更新后的状态字段
+    输出：
+        - skill: 新总结的经验（存入知识库）
+        - improvement_suggestion: 具体改进建议（给 Arranger）
+        - skill_library: 更新后的知识库
     """
-    print("\n[Reflection Agent] 正在反思与总结...")
-    
-    # 获取参数
-    feedback_report = state["feedback_report"]
-    skill_library = state.get("skill_library", [])
+    print("\n[Reflection Agent] 正在分析候选差异...")
+
+    melody_tokens = state["melody_tokens"]
+    candidate_results = state.get("candidate_results", [])
+    existing_skills = state.get("skill_library", [])
     iteration_count = state.get("iteration_count", 0)
-    
-    # 获取客户端
+
+    if not candidate_results:
+        print("[Reflection Agent] 无候选结果，跳过分析")
+        return {
+            "skill": "",
+            "improvement_suggestion": "",
+        }
+
     llm = _get_llm_client()
-    
-    # 反思并总结新经验，同时判断问题归属
-    reflection_result = llm.reflect_and_route(
-        feedback=feedback_report,
-        skills=skill_library,
+    memory = _get_memory_store()
+
+    # 调用 LLM 分析
+    analysis = llm.analyze_candidates(
+        melody_tokens=melody_tokens,
+        candidate_results=candidate_results,
+        existing_skills=existing_skills,
     )
-    
-    new_skill = reflection_result.get("skill", "")
-    modification_target = reflection_result.get("target", "accompaniment")
-    
-    print(f"[Reflection Agent] 总结出新经验: {new_skill}")
-    print(f"[Reflection Agent] 问题归属: {modification_target}")
-    
-    # 更新经验库
-    updated_skills = skill_library + [new_skill] if new_skill else skill_library
-    print(f"[Reflection Agent] 经验库已更新，共 {len(updated_skills)} 条经验")
-    
-    # 记录历史
+
+    skill = analysis.get("skill", "")
+    suggestion = analysis.get("suggestion", "")
+
+    # 沉淀经验到知识库
+    if skill:
+        memory.add(skill)
+        print(f"[Reflection Agent] 新经验已沉淀: {skill}")
+
+    # 打印分析结果
+    print(f"[Reflection Agent] 改进建议: {suggestion}")
+
+    # 构建历史记录
     history_entry = {
         "iteration": iteration_count,
         "stage": "reflection",
-        "new_skill": new_skill,
-        "modification_target": modification_target,
-        "skill_count": len(updated_skills),
+        "skill": skill,
+        "suggestion": suggestion,
     }
-    
-    # 返回更新的状态
+
     return {
-        "skill_library": updated_skills,
-        "modification_target": modification_target,
+        "skill": skill,
+        "improvement_suggestion": suggestion,
+        "skill_library": memory.get_all(),
         "history": state.get("history", []) + [history_entry],
     }

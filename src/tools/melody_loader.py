@@ -178,7 +178,9 @@ class MelodyExcerptLoader:
     def _infer_total_bars(self, pm: pretty_midi.PrettyMIDI) -> int:
         downbeats = pm.get_downbeats()
         if len(downbeats) >= 2:
-            return len(downbeats)
+            # downbeats 是每个小节的起始时间点，n 个完整小节有 n+1 个 downbeat 点
+            # 例如：8 小节音乐 → downbeats 长度为 9（第1小节起点...第9小节起点）
+            return len(downbeats) - 1
         beats = pm.get_beats()
         if len(beats) >= 4:
             return max(1, len(beats) // 4)

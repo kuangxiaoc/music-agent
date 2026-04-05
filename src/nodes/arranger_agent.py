@@ -35,7 +35,7 @@ def arranger_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
 
     melody_tokens = state["melody_tokens"]
     bars = state.get("bars", 8)
-    feedback_report = state.get("feedback_report", "")
+    improvement_suggestion = state.get("improvement_suggestion", "")
     skill_library = state.get("skill_library", [])
     iteration_count = state.get("iteration_count", 0)
     num_candidates = state.get("num_candidates", 3)
@@ -49,12 +49,14 @@ def arranger_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
         print(f"[Arranger Agent] 首轮生成 {num_candidates} 个伴奏候选...")
     else:
         print(f"[Arranger Agent] 第 {iteration_count + 1} 轮生成 {num_candidates} 个改进候选...")
+        if improvement_suggestion:
+            print(f"[Arranger Agent] 改进方向: {improvement_suggestion[:100]}...")
 
     candidates: List[Dict[str, Any]] = []
     for candidate_index in range(num_candidates):
         acc_tokens = llm.generate_accompaniment(
             melody_tokens=melody_tokens,
-            feedback=feedback_report if feedback_report else None,
+            feedback=improvement_suggestion if improvement_suggestion else None,
             skills=skill_library if skill_library else None,
             bars=bars,
             existing_accompaniment=best_accompaniment if best_accompaniment else None,

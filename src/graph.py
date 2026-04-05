@@ -1,6 +1,6 @@
 """
 LangGraph 工作流定义
-默认工作流为：固定旋律 -> 生成多候选伴奏 -> 评分排序 -> 仅改伴奏迭代
+默认工作流为：固定旋律 -> 生成多候选伴奏 -> 评分排序 -> 反思沉淀 -> 迭代改进
 """
 
 import json
@@ -18,6 +18,7 @@ import config
 from src.nodes.arranger_agent import arranger_agent_node
 from src.nodes.critic_agent import critic_agent_node
 from src.nodes.melody_agent import melody_agent_node
+from src.nodes.reflection_agent import reflection_agent_node
 from src.state import MusicStudioState, create_initial_state
 
 
@@ -41,12 +42,14 @@ def build_workflow() -> StateGraph:
     workflow.add_node("Melody", melody_agent_node)
     workflow.add_node("Arranger", arranger_agent_node)
     workflow.add_node("Critic", critic_agent_node)
+    workflow.add_node("Reflection", reflection_agent_node)
 
     workflow.set_entry_point("Melody")
     workflow.add_edge("Melody", "Arranger")
     workflow.add_edge("Arranger", "Critic")
+    workflow.add_edge("Critic", "Reflection")
     workflow.add_conditional_edges(
-        "Critic",
+        "Reflection",
         should_continue,
         {
             "end": END,
@@ -67,13 +70,8 @@ class MusicStudio:
     默认流程固定旋律，逐轮生成伴奏候选并按评分排序。
     """
 
-    def __init__(
-        self,
-        max_iterations: int = None,
-        score_threshold: float = None,
-    ):
+    def __init__(self, max_iterations: int = None):
         self.max_iterations = max_iterations or config.MAX_ITERATIONS
-        self.score_threshold = score_threshold or config.SCORE_THRESHOLD
         self.app = compile_workflow()
 
     def compose(
@@ -108,9 +106,7 @@ class MusicStudio:
         initial_state = create_initial_state(
             prompt=prompt,
             bars=bars,
-            skill_library=[],
             max_iterations=self.max_iterations,
-            score_threshold=self.score_threshold,
             output_dir=output_dir,
             melody_file=melody_file,
             start_bar=start_bar,
@@ -128,6 +124,7 @@ class MusicStudio:
             "final_score": result["current_score"],
             "iteration_count": result["iteration_count"],
             "selected_candidate_index": result["selected_candidate_index"],
+            "skill_library": result.get("skill_library", []),
             "candidate_results": result["candidate_results"],
             "history": result["history"],
             "melody_midi": result["melody_midi_path"],

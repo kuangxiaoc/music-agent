@@ -35,13 +35,7 @@ def main():
         "--max-iterations", "-i",
         type=int,
         default=config.MAX_ITERATIONS,
-        help="最大迭代次数",
-    )
-    parser.add_argument(
-        "--threshold", "-t",
-        type=float,
-        default=config.SCORE_THRESHOLD,
-        help="兼容旧流程保留，默认工作流不依赖该阈值",
+        help="最大候选轮数",
     )
     parser.add_argument(
         "--melody-file",
@@ -67,7 +61,6 @@ def main():
     # 创建工作室
     studio = MusicStudio(
         max_iterations=args.max_iterations,
-        score_threshold=args.threshold,
     )
     
     # 执行创作

@@ -290,3 +290,88 @@ both
                 skill = line
         
         return {"skill": skill, "target": target}
+
+    def analyze_candidates(
+        self,
+        melody_tokens: str,
+        candidate_results: List[Dict[str, Any]],
+        existing_skills: Optional[List[str]] = None,
+    ) -> Dict[str, str]:
+        """
+        分析多个伴奏候选的评分差异，总结经验并给出改进建议
+        
+        Args:
+            melody_tokens: 旋律 REMI token 序列
+            candidate_results: 候选结果列表，每个包含 {"index", "tokens", "score"}
+            existing_skills: 已有的经验列表
+        
+        Returns:
+            {"skill": "总结的经验", "suggestion": "具体改进建议"}
+        """
+        system_prompt = """你是一位资深音乐制作人。请分析以下伴奏候选的评分差异。
+
+你需要：
+1. 对比旋律和各候选伴奏的音乐特征
+2. 分析为什么某些候选分数更高
+3. 总结一条通用的编曲经验（简洁，一句话）
+4. 给出下一轮的具体改进建议
+
+分析维度：
+- 音符密度：伴奏是否足够丰富
+- 音高区域：伴奏与旋律是否在同一音区竞争
+- 节奏配合：伴奏节奏是否与旋律互补
+- 和声进行：和弦是否与旋律音协调
+
+输出格式（严格按此格式）：
+【经验】
+<一条编曲经验，一句话>
+
+【建议】
+<针对当前旋律的具体改进建议，2-3句话>"""
+
+        # 构建候选信息
+        candidates_info = []
+        for c in sorted(candidate_results, key=lambda x: x["score"], reverse=True):
+            candidates_info.append(
+                f"候选 {c['index']} | 分数: {c['score']:.4f}\n"
+                f"伴奏: {c['tokens'][:500]}{'...' if len(c['tokens']) > 500 else ''}"
+            )
+        
+        user_prompt = f"【旋律 REMI】\n{melody_tokens[:800]}{'...' if len(melody_tokens) > 800 else ''}\n\n"
+        user_prompt += "【候选伴奏及评分】\n" + "\n\n".join(candidates_info) + "\n\n"
+        
+        if existing_skills:
+            user_prompt += "【已有经验】\n" + "\n".join(f"- {s}" for s in existing_skills[-5:]) + "\n\n"
+        
+        user_prompt += "请分析评分差异，输出经验和建议："
+        
+        response = self.chat(user_prompt, system_prompt=system_prompt)
+        
+        # 解析响应
+        skill = ""
+        suggestion = ""
+        
+        lines = response.strip().split('\n')
+        current_section = None
+        
+        for line in lines:
+            line = line.strip()
+            if "【经验】" in line or "经验" in line[:5]:
+                current_section = "skill"
+                continue
+            elif "【建议】" in line or "建议" in line[:5]:
+                current_section = "suggestion"
+                continue
+            
+            if current_section == "skill" and line:
+                skill = line
+            elif current_section == "suggestion" and line:
+                if suggestion:
+                    suggestion += " " + line
+                else:
+                    suggestion = line
+        
+        return {
+            "skill": skill,
+            "suggestion": suggestion,
+        }
