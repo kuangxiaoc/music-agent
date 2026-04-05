@@ -22,7 +22,7 @@ STEPS_PER_BAR = 16  # 每小节步数
 
 # ============ 数据源配置 ============
 MELODY_EXAMPLE_DIR = "melody_example"
-DEFAULT_NUM_CANDIDATES = 3  # 每轮生成的伴奏候选数
+DEFAULT_NUM_CANDIDATES = 2  # 每轮生成的伴奏候选数
 
 # ============ 输出配置 ============
 OUTPUT_DIR = "output"

@@ -21,6 +21,7 @@ class MusicStudioState(TypedDict):
     acc_midi_path: str  # 伴奏 MIDI 文件路径
     melody_source_file: str  # 旋律来源文件
     source_start_bar: int  # 旋律片段起始小节
+    melody_tempo: float  # 旋律的 tempo (BPM)
     candidate_results: List[Dict[str, Any]]  # 当前轮候选评分结果
     selected_candidate_index: int  # 当前轮选中的候选索引
     
@@ -73,6 +74,7 @@ def create_initial_state(
         acc_midi_path="",
         melody_source_file="",
         source_start_bar=-1,
+        melody_tempo=120.0,
         candidate_results=[],
         selected_candidate_index=-1,
         

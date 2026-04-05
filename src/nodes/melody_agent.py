@@ -31,6 +31,7 @@ def melody_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
 
     print(f"[Melody Agent] 来源文件: {excerpt.source_file}")
     print(f"[Melody Agent] 起始小节: {excerpt.start_bar}")
+    print(f"[Melody Agent] Tempo: {excerpt.tempo:.1f} BPM")
     print(f"[Melody Agent] MIDI 文件保存至: {excerpt.midi_path}")
 
     history_entry = {
@@ -39,6 +40,7 @@ def melody_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
         "source_file": excerpt.source_file,
         "start_bar": excerpt.start_bar,
         "bars": excerpt.bars,
+        "tempo": excerpt.tempo,
     }
 
     return {
@@ -46,5 +48,6 @@ def melody_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
         "melody_midi_path": excerpt.midi_path,
         "melody_source_file": excerpt.source_file,
         "source_start_bar": excerpt.start_bar,
+        "melody_tempo": excerpt.tempo,
         "history": state.get("history", []) + [history_entry],
     }

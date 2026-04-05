@@ -4,7 +4,7 @@
 
 ## 项目概述
 
-**多智能体协作符号音乐创作系统** - 一个基于 LangGraph 的多智能体系统，用于为固定旋律生成伴奏。系统通过迭代生成多个候选伴奏，使用神经网络评分器评估匹配度，逐步优化伴奏质量。
+**多智能体协作符号音乐创作系统** - 一个基于 LangGraph 的多智能体系统，用于为固定旋律生成伴奏。系统通过迭代生成多个候选伴奏，使用神经网络评分器评估匹配度，并通过反思机制沉淀编曲经验，逐步优化伴奏质量。
 
 ### 核心技术栈
 
@@ -17,25 +17,49 @@
 ### 系统架构
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                     MusicStudio (LangGraph)                 │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   ┌─────────────┐    ┌─────────────┐    ┌─────────────┐   │
-│   │ Melody Agent│───▶│Arranger Agent│───▶│Critic Agent │   │
-│   │  (加载旋律)  │    │ (生成伴奏)   │    │ (评分排序)   │   │
-│   └─────────────┘    └─────────────┘    └─────────────┘   │
-│                              ▲                    │         │
-│                              └────────────────────┘         │
-│                                   (迭代直到最大轮数)         │
-└─────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────┐
+│                     MusicStudio (LangGraph)                     │
+├─────────────────────────────────────────────────────────────────┤
+│                                                                 │
+│  ┌────────────┐   ┌────────────┐   ┌────────────┐             │
+│  │ MelodyAgent│──▶│ArrangerAgent│──▶│ CriticAgent│             │
+│  │ (加载旋律)  │   │ (生成伴奏)   │   │ (评分排序)  │             │
+│  └────────────┘   └────────────┘   └────────────┘             │
+│                                            │                    │
+│                                            ▼                    │
+│                                    ┌────────────────┐          │
+│                                    │ReflectionAgent │◀──┐      │
+│                                    │ (分析+沉淀)     │   │      │
+│                                    └───────┬────────┘   │      │
+│                                            │            │      │
+│                     ┌──────────────────────┼────────────┘      │
+│                     │                      ▼                    │
+│                     │            ┌────────────────┐            │
+│                     │            │  KnowledgeBase │            │
+│                     │            │ (skill_library)│            │
+│                     │            └────────────────┘            │
+│                     │                                           │
+│                     └────────▶ (迭代直到最大轮数)                │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+### 工作流程
+
+```
+Melody → Arranger → Critic → Reflection → (循环)
+                              ↓
+                        ┌─────────────┐
+                        │ 分析候选差异 │
+                        │ 沉淀经验     │ → skill_library.json
+                        │ 生成建议     │ → 下一轮 Arranger
+                        └─────────────┘
 ```
 
 ## 目录结构
 
 ```
 .
-├── config.py              # 全局配置（LLM、评分器、MIDI 参数）
+├── config.py              # 全局配置（LLM、评分器、MIDI、知识库参数）
 ├── main.py                # CLI 入口，参数解析
 ├── requirements.txt       # Python 依赖
 │
@@ -44,16 +68,18 @@
 │   ├── state.py           # 状态类型定义 (MusicStudioState)
 │   │
 │   ├── nodes/             # 智能体节点
-│   │   ├── melody_agent.py    # 加载/截取旋律片段
-│   │   ├── arranger_agent.py  # 调用 LLM 生成伴奏候选
-│   │   └── critic_agent.py    # 评分 + 排序 + 生成反馈
+│   │   ├── melody_agent.py     # 加载/截取旋律片段
+│   │   ├── arranger_agent.py   # 调用 LLM 生成伴奏候选
+│   │   ├── critic_agent.py     # 评分 + 排序
+│   │   └── reflection_agent.py # 分析差异 + 沉淀经验 + 生成建议
 │   │
 │   └── tools/             # 工具模块
-│       ├── llm_client.py      # LLM 封装（OpenAI 兼容）
-│       ├── midi_converter.py  # REMI ↔ MIDI 转换
-│       ├── scorer_wrapper.py  # 评分器封装
+│       ├── llm_client.py       # LLM 封装（OpenAI 兼容）
+│       ├── midi_converter.py   # REMI ↔ MIDI 转换
+│       ├── scorer_wrapper.py   # 评分器封装
 │       ├── feedback_generator.py  # 反馈报告生成
-│       └── melody_loader.py   # 旋律文件加载
+│       ├── melody_loader.py    # 旋律文件加载
+│       └── memory_store.py     # 知识库持久化
 │
 ├── student_match_scorer/  # 独立评分器子模块
 │   ├── mel_acc_student/   # 评分模型代码
@@ -62,7 +88,8 @@
 │
 ├── melody_example/        # 旋律素材库
 ├── output/                # 运行输出目录
-└── memory/                # 记忆库（非核心流程）
+└── memory/                # 知识库存储
+    └── skill_library.json # 编曲经验库
 ```
 
 ## 构建与运行
@@ -143,10 +170,28 @@ Bar_None Position_0 Pitch_60 Duration_8 Position_8 Pitch_64 Duration_8 ...
 评分器 (`student_match_scorer`) 输出：
 
 - `aggregated_score`: 总分，用于候选排序
-- `prefix_delta_wrong`: 每小节增量分数，用于诊断问题位置
-- `problem_bars`: 问题小节索引（增量低于阈值）
+- `prefix_delta_wrong`: 每小节增量分数（仅供参考）
+- `problem_bars`: 问题小节索引（仅供参考）
 
 **重要**: 分数主要用于候选间**相对比较**，不作为绝对评级标准。
+
+### 反思与知识库
+
+**Reflection Agent** 职责：
+
+1. **分析候选差异** - 对比旋律和高/低分候选伴奏
+2. **沉淀经验** - 总结通用编曲技巧，存入 `skill_library.json`
+3. **生成建议** - 给下一轮 Arranger 具体改进方向
+
+**知识库结构** (`memory/skill_library.json`):
+
+```json
+[
+  "伴奏音符密度应与旋律活跃度匹配",
+  "旋律在高音区时，伴奏应在低音区铺底",
+  "伴奏应在低于旋律的频段提供连续节奏律动"
+]
+```
 
 ### 工作流状态 (MusicStudioState)
 
@@ -154,16 +199,31 @@ Bar_None Position_0 Pitch_60 Duration_8 Position_8 Pitch_64 Duration_8 ...
 
 ```python
 class MusicStudioState(TypedDict):
+    # 输入
     prompt: str                    # 伴奏提示
+    
+    # 生成内容
     melody_tokens: str             # 旋律 REMI 序列
     acc_tokens: str                # 当前最佳伴奏 REMI 序列
     melody_midi_path: str          # 旋律 MIDI 路径
     acc_midi_path: str             # 伴奏 MIDI 路径
+    melody_tempo: float            # 旋律的 tempo (BPM)
     candidate_results: List[Dict]  # 当前轮候选评分结果
+    
+    # 评分结果
     current_score: float           # 当前最佳分数
-    problem_bars: List[int]        # 问题小节
+    
+    # 反思与知识库
+    skill_library: List[str]       # 编曲经验知识库
+    skill: str                     # 本轮总结的经验
+    improvement_suggestion: str    # 给下一轮的改进建议
+    
+    # 流程控制
     iteration_count: int           # 当前迭代次数
     max_iterations: int            # 最大迭代次数
+    num_candidates: int            # 每轮候选数
+    
+    # 历史记录
     history: List[Dict]            # 迭代历史记录
 ```
 
@@ -173,7 +233,7 @@ class MusicStudioState(TypedDict):
 
 - 使用 Python 类型注解 (`TypedDict`, `Optional`, `List` 等)
 - 模块路径处理：使用 `sys.path.insert(0, ...)` 确保导入正确
-- 延迟初始化：LLM 客户端、评分器等使用 `@property` 延迟加载
+- 延迟初始化：LLM 客户端、评分器等使用全局变量 + 懒加载
 
 ### 模块依赖关系
 
@@ -188,10 +248,12 @@ main.py
                     ├── arranger_agent.py
                     │       ├── src/tools/llm_client.py
                     │       └── src/tools/midi_converter.py
-                    └── critic_agent.py
-                            ├── src/tools/scorer_wrapper.py
-                            │       └── student_match_scorer/
-                            └── src/tools/feedback_generator.py
+                    ├── critic_agent.py
+                    │       └── src/tools/scorer_wrapper.py
+                    │               └── student_match_scorer/
+                    └── reflection_agent.py
+                            ├── src/tools/llm_client.py
+                            └── src/tools/memory_store.py
 ```
 
 ### 添加新 Agent
@@ -199,6 +261,7 @@ main.py
 1. 在 `src/nodes/` 创建新模块
 2. 定义节点函数，接收 `state: Dict[str, Any]`，返回状态更新字典
 3. 在 `src/graph.py` 中注册节点和边
+4. 如需新状态字段，更新 `src/state.py`
 
 ### 配置修改
 
@@ -213,12 +276,14 @@ LLM_TEMPERATURE = 0.7
 # 评分配置
 MAX_ITERATIONS = 5
 WINDOW_BARS = 8
-PROBLEM_BAR_THRESHOLD = 0.5
-SCORE_THRESHOLD = 0.7
 
 # MIDI 配置
 DEFAULT_TEMPO = 120
 STEPS_PER_BAR = 16
+
+# 知识库配置
+MEMORY_DIR = "memory"
+SKILL_LIBRARY_FILE = "skill_library.json"
 ```
 
 ## 输出文件结构
@@ -232,14 +297,13 @@ output/<timestamp>_<prompt>/
 ├── candidate_r0_c1.mid     # 第 0 轮候选 1
 ├── ...
 ├── final_combined.mid      # 合并 MIDI
-└── history.json            # 运行历史记录
+└── history.json            # 运行历史记录（含 skill_library）
 ```
 
-## 已知问题与改进方向
+## 已修复问题
 
-1. **反馈机制优化**: 当前反馈较泛泛，缺乏具体和声/节奏指导
-2. **伴奏密度问题**: 生成的伴奏可能过于稀疏，触发 `onset count <= 80` 警告
-3. **迭代改进效果**: 分数可能随迭代下降，需优化反馈传递机制
+1. **小节数计算错误**: `_infer_total_bars` 返回 9 而非 8（已修复）
+2. **Tempo 不匹配**: 伴奏现在使用旋律的 tempo，合并时长一致
 
 ## 相关文档
 

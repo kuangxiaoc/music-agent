@@ -24,6 +24,7 @@ class MelodyExcerpt:
     bars: int
     midi_path: str
     remi_tokens: str
+    tempo: float  # 旋律的 tempo
 
 
 class MelodyExcerptLoader:
@@ -45,6 +46,9 @@ class MelodyExcerptLoader:
         midi_path = os.path.join(output_dir, "melody.mid")
         excerpt_pm.write(midi_path)
         remi_tokens = self.converter.midi_to_remi(midi_path)
+        
+        # 获取 tempo
+        tempo = self._infer_tempo(excerpt_pm)
 
         return MelodyExcerpt(
             source_file=source_file,
@@ -52,6 +56,7 @@ class MelodyExcerptLoader:
             bars=bars,
             midi_path=midi_path,
             remi_tokens=remi_tokens,
+            tempo=tempo,
         )
 
     def _resolve_source_file(self, melody_file: str) -> str:

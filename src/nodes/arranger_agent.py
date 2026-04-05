@@ -13,7 +13,6 @@ from src.tools.midi_converter import REMIConverter
 
 
 _llm_client = None
-_remi_converter = None
 
 
 def _get_llm_client() -> LLMClient:
@@ -23,18 +22,12 @@ def _get_llm_client() -> LLMClient:
     return _llm_client
 
 
-def _get_remi_converter() -> REMIConverter:
-    global _remi_converter
-    if _remi_converter is None:
-        _remi_converter = REMIConverter()
-    return _remi_converter
-
-
 def arranger_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
     print("\n[Arranger Agent] 正在生成伴奏候选...")
 
     melody_tokens = state["melody_tokens"]
     bars = state.get("bars", 8)
+    melody_tempo = state.get("melody_tempo", 120)
     improvement_suggestion = state.get("improvement_suggestion", "")
     skill_library = state.get("skill_library", [])
     iteration_count = state.get("iteration_count", 0)
@@ -43,10 +36,12 @@ def arranger_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
     output_dir = state["output_dir"]
 
     llm = _get_llm_client()
-    converter = _get_remi_converter()
+    # 使用旋律的 tempo 创建 converter
+    converter = REMIConverter(default_tempo=int(melody_tempo))
 
     if iteration_count == 0:
         print(f"[Arranger Agent] 首轮生成 {num_candidates} 个伴奏候选...")
+        print(f"[Arranger Agent] 使用旋律 Tempo: {melody_tempo:.1f} BPM")
     else:
         print(f"[Arranger Agent] 第 {iteration_count + 1} 轮生成 {num_candidates} 个改进候选...")
         if improvement_suggestion:
