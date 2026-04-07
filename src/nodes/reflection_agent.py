@@ -10,10 +10,10 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from src.tools.llm_client import LLMClient
 from src.tools.memory_store import MemoryStore
+import config
 
 
 _llm_client = None
-_memory_store = None
 
 
 def _get_llm_client() -> LLMClient:
@@ -23,26 +23,14 @@ def _get_llm_client() -> LLMClient:
     return _llm_client
 
 
-def _get_memory_store() -> MemoryStore:
-    global _memory_store
-    if _memory_store is None:
-        _memory_store = MemoryStore()
-    return _memory_store
-
-
 def reflection_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
     """
     反思节点：分析候选差异，沉淀经验，生成改进建议
-    
-    输入：
-        - melody_tokens: 旋律 REMI 序列
-        - candidate_results: 候选评分结果
-        - skill_library: 当前知识库
-    
-    输出：
-        - skill: 新总结的经验（存入知识库）
-        - improvement_suggestion: 具体改进建议（给 Arranger）
-        - skill_library: 更新后的知识库
+
+    知识库行为由 config.MEMORY_MODE 控制：
+        - "none": 不使用知识库，skill 仅存在于运行内 state
+        - "run": 运行内记忆，skill 写入 state 但不持久化到文件
+        - "global": 全局记忆，skill 持久化到 memory/skill_library.json
     """
     print("\n[Reflection Agent] 正在分析候选差异...")
 
@@ -61,7 +49,11 @@ def reflection_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
         }
 
     llm = _get_llm_client()
-    memory = _get_memory_store()
+
+    # 如果是 global 模式，加载全局知识库作为已有经验
+    if config.MEMORY_MODE == "global":
+        memory = MemoryStore()
+        existing_skills = memory.get_all()
 
     # 调用 LLM 分析
     analysis = llm.analyze_candidates(
@@ -75,20 +67,28 @@ def reflection_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
     suggestion = analysis.get("suggestion", "")
     plan = analysis.get("plan", {})
 
-    # 沉淀经验到知识库
+    # 运行内知识库：始终更新 state 中的 skill_library
+    updated_skills = list(existing_skills)
     if skill:
-        memory.add(skill)
-        print(f"[Reflection Agent] 新经验已沉淀: {skill}")
+        if config.MEMORY_MODE != "none":
+            if skill not in updated_skills:
+                updated_skills.append(skill)
+            print(f"[Reflection Agent] 新经验已记录: {skill[:80]}")
+
+            # global 模式下额外持久化到文件
+            if config.MEMORY_MODE == "global":
+                memory.add(skill)
+        else:
+            print(f"[Reflection Agent] memory_mode=none，经验仅作本次建议使用")
 
     # 打印分析结果
     print(f"[Reflection Agent] 改进建议: {suggestion}")
 
-    # 构建历史记录（带 input/output）
-    # 提取最高分和最低分候选的分数对比
+    # 构建历史记录
     scores = [c.get("score", 0) for c in candidate_results]
     top_score = max(scores) if scores else 0
     bottom_score = min(scores) if scores else 0
-    
+
     history_entry = {
         "iteration": iteration_count,
         "stage": "reflection",
@@ -109,6 +109,6 @@ def reflection_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
         "skill": skill,
         "improvement_suggestion": suggestion,
         "improvement_plan": plan,
-        "skill_library": memory.get_all(),
+        "skill_library": updated_skills,
         "history": state.get("history", []) + [history_entry],
     }

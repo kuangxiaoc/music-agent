@@ -4,7 +4,7 @@
 
 ## 项目概述
 
-**多智能体协作符号音乐创作系统** - 一个基于 LangGraph 的多智能体系统，用于为固定旋律生成伴奏。系统通过迭代生成多个候选伴奏，使用神经网络评分器评估匹配度，并通过反思机制沉淀编曲经验，逐步优化伴奏质量。
+**多智能体协作符号音乐创作系统** - 一个基于 LangGraph 的多智能体系统，用于为固定旋律生成伴奏。系统通过迭代生成多个候选伴奏，使用神经网络评分器评估匹配度，并通过反思机制分析高低分差异，为下一轮生成提供定向改写计划。
 
 ### 核心技术栈
 
@@ -50,10 +50,33 @@ Melody → Arranger → Critic → Reflection → (循环)
                               ↓
                         ┌─────────────┐
                         │ 分析候选差异 │
-                        │ 沉淀经验     │ → skill_library.json
-                        │ 生成建议     │ → 下一轮 Arranger
+                        │ 生成结构化计划│ → 下一轮 Arranger
+                        │ 候选比较证据 │
                         └─────────────┘
 ```
+
+### 当前实现状态
+
+- 当前默认流程包含 `Reflection Agent`，不是旧实验代码分支
+- `Critic Agent` 现在会保留 `global_best_result`，后续轮次若变差，不会覆盖历史最优
+- `Arranger Agent` 现在使用三类候选策略：
+  - `conservative`: 围绕历史最优做最小改动
+  - `balanced`: 在保留主干的基础上做中等幅度优化
+  - `exploratory`: 更大胆改写，但仍不能完全脱离历史最优
+- `Reflection Agent` 当前会输出：
+  - `skill`: 一条经验
+  - `improvement_suggestion`: 下一轮文字建议
+  - `improvement_plan`: 结构化计划，包含 `preserve / adjust / avoid / evidence`
+
+### 当前已知限制
+
+- 当前知识库仍默认写入全局 `memory/skill_library.json`
+  - 这会导致单次运行的局部经验污染后续任务
+  - 该行为已被确认不适合作为默认实验设置
+- 当前旋律切片、REMI 转换与合并 MIDI 之间仍存在“末尾空小节丢失”问题
+  - 可能导致旋律和伴奏在合并后小节数不一致
+  - `final_combined.mid` 还存在 tempo / 拍号继承不完整问题
+- 已整理出的待办见 [TODO_ISSUES.md](./TODO_ISSUES.md)
 
 ## 目录结构
 
@@ -64,17 +87,17 @@ Melody → Arranger → Critic → Reflection → (循环)
 ├── requirements.txt       # Python 依赖
 │
 ├── src/
-│   ├── graph.py           # LangGraph 工作流定义
+│   ├── graph.py           # LangGraph 工作流定义 + 结果导出
 │   ├── state.py           # 状态类型定义 (MusicStudioState)
 │   │
 │   ├── nodes/             # 智能体节点
 │   │   ├── melody_agent.py     # 加载/截取旋律片段
-│   │   ├── arranger_agent.py   # 调用 LLM 生成伴奏候选
-│   │   ├── critic_agent.py     # 评分 + 排序
-│   │   └── reflection_agent.py # 分析差异 + 沉淀经验 + 生成建议
+│   │   ├── arranger_agent.py   # 调用 LLM 生成伴奏候选（多策略）
+│   │   ├── critic_agent.py     # 评分 + 排序 + 保留全局最佳
+│   │   └── reflection_agent.py # 分析差异 + 结构化改写计划
 │   │
 │   └── tools/             # 工具模块
-│       ├── llm_client.py       # LLM 封装（OpenAI 兼容）
+│       ├── llm_client.py       # LLM 封装（OpenAI 兼容，含候选分析与 JSON 计划解析）
 │       ├── midi_converter.py   # REMI ↔ MIDI 转换
 │       ├── scorer_wrapper.py   # 评分器封装
 │       ├── feedback_generator.py  # 反馈报告生成
@@ -143,7 +166,7 @@ python main.py --num-candidates 3 --max-iterations 5
 | `--bars` | `8` | 小节数 |
 | `--melody-file` | 空 | 旋律 MIDI 文件路径 |
 | `--start-bar` | `-1` | 起始小节（-1 表示随机） |
-| `--num-candidates` | `3` | 每轮候选数 |
+| `--num-candidates` | `2` | 每轮候选数 |
 | `--max-iterations` | `5` | 最大迭代轮数 |
 
 ## 核心概念
@@ -180,8 +203,19 @@ Bar_None Position_0 Pitch_60 Duration_8 Position_8 Pitch_64 Duration_8 ...
 **Reflection Agent** 职责：
 
 1. **分析候选差异** - 对比旋律和高/低分候选伴奏
-2. **沉淀经验** - 总结通用编曲技巧，存入 `skill_library.json`
-3. **生成建议** - 给下一轮 Arranger 具体改进方向
+2. **提取证据** - 使用 `problem_bars` 和 `prefix_delta_wrong` 辅助定位问题
+3. **生成建议** - 给下一轮 Arranger 输出文字建议与结构化改写计划
+
+**当前结构化计划**:
+
+```json
+{
+  "preserve": ["下一轮必须保留的高分特征"],
+  "adjust": ["下一轮优先修改的位置或模式"],
+  "avoid": ["下一轮应避免重犯的问题"],
+  "evidence": ["评分差异依据"]
+}
+```
 
 **知识库结构** (`memory/skill_library.json`):
 
@@ -209,14 +243,17 @@ class MusicStudioState(TypedDict):
     acc_midi_path: str             # 伴奏 MIDI 路径
     melody_tempo: float            # 旋律的 tempo (BPM)
     candidate_results: List[Dict]  # 当前轮候选评分结果
+    round_best_result: Dict        # 当前轮最佳候选
+    global_best_result: Dict       # 全局历史最佳候选
     
     # 评分结果
-    current_score: float           # 当前最佳分数
+    current_score: float           # 当前全局最佳分数
     
     # 反思与知识库
     skill_library: List[str]       # 编曲经验知识库
     skill: str                     # 本轮总结的经验
     improvement_suggestion: str    # 给下一轮的改进建议
+    improvement_plan: Dict         # preserve / adjust / avoid / evidence
     
     # 流程控制
     iteration_count: int           # 当前迭代次数
@@ -297,13 +334,35 @@ output/<timestamp>_<prompt>/
 ├── candidate_r0_c1.mid     # 第 0 轮候选 1
 ├── ...
 ├── final_combined.mid      # 合并 MIDI
-└── history.json            # 运行历史记录（含 skill_library）
+└── history.json            # 运行历史记录（含 workflow / 计划 / 最佳候选）
 ```
+
+`history.json` 当前包含：
+
+- `summary`
+  - `final_score`
+  - `global_best_iteration`
+  - `global_best_candidate_index`
+- `melody`
+  - 本次旋律来源、tempo、tokens 预览
+- `workflow`
+  - 每轮 `arranger / critic / reflection` 的输入输出摘要
+- `final_output`
+  - 最终导出的 melody / accompaniment / combined MIDI 路径
 
 ## 已修复问题
 
 1. **小节数计算错误**: `_infer_total_bars` 返回 9 而非 8（已修复）
 2. **Tempo 不匹配**: 伴奏现在使用旋律的 tempo，合并时长一致
+3. **后续低分覆盖首轮高分**: 已改为保留 `global_best_result`
+4. **反思建议为空**: 已改为结构化输出 `improvement_plan`
+
+## 待修复问题
+
+1. **单次运行的局部经验误写入全局知识库**
+2. **旋律末尾空小节在 REMI / MIDI 转换链路中丢失**
+3. **`final_combined.mid` 未完整继承旋律的 tempo / 拍号信息**
+4. **局部修复建议与可迁移规则尚未分层**
 
 ## 相关文档
 

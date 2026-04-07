@@ -10,6 +10,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from src.tools.llm_client import LLMClient
 from src.tools.midi_converter import REMIConverter
+import config
 
 
 _llm_client = None
@@ -58,7 +59,7 @@ def arranger_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
 
     candidates: List[Dict[str, Any]] = []
     for candidate_index in range(num_candidates):
-        strategy = _candidate_strategy(candidate_index, num_candidates)
+        strategy = _candidate_strategy(candidate_index, num_candidates) if config.ENABLE_STRATEGY else None
         acc_tokens = llm.generate_accompaniment(
             melody_tokens=melody_tokens,
             feedback=improvement_suggestion if improvement_suggestion else None,

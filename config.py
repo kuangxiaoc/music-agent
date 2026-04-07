@@ -30,3 +30,8 @@ OUTPUT_DIR = "output"
 # ============ 知识库配置 ============
 MEMORY_DIR = "memory"
 SKILL_LIBRARY_FILE = "skill_library.json"
+
+# ============ 实验模式配置 ============
+MEMORY_MODE = "run"  # 知识库作用域: "none"=不使用, "run"=运行内记忆(默认), "global"=全局持久化
+ENABLE_REFLECTION = True  # 是否启用反思节点
+ENABLE_STRATEGY = True  # 是否启用多策略生成

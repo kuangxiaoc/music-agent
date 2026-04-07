@@ -48,15 +48,28 @@ def build_workflow() -> StateGraph:
     workflow.set_entry_point("Melody")
     workflow.add_edge("Melody", "Arranger")
     workflow.add_edge("Arranger", "Critic")
-    workflow.add_edge("Critic", "Reflection")
-    workflow.add_conditional_edges(
-        "Reflection",
-        should_continue,
-        {
-            "end": END,
-            "continue": "Arranger",
-        },
-    )
+
+    if config.ENABLE_REFLECTION:
+        workflow.add_edge("Critic", "Reflection")
+        workflow.add_conditional_edges(
+            "Reflection",
+            should_continue,
+            {
+                "end": END,
+                "continue": "Arranger",
+            },
+        )
+    else:
+        # 无反思模式：Critic 之后直接判断是否继续
+        workflow.add_conditional_edges(
+            "Critic",
+            should_continue,
+            {
+                "end": END,
+                "continue": "Arranger",
+            },
+        )
+
     return workflow
 
 
@@ -95,12 +108,17 @@ class MusicStudio:
         print(f"小节数: {bars}")
         print(f"候选轮数: {self.max_iterations}")
         print(f"每轮候选数: {num_candidates}")
+        print(f"反思模式: {'启用' if config.ENABLE_REFLECTION else '禁用'}")
+        print(f"知识库模式: {config.MEMORY_MODE}")
+        print(f"策略模式: {'启用' if config.ENABLE_STRATEGY else '禁用'}")
 
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         desc = re.sub(r"[^\u4e00-\u9fa5a-zA-Z0-9]", "", prompt)[:10]
         output_dir = os.path.join(config.OUTPUT_DIR, f"{timestamp}_{desc or 'compose'}")
         os.makedirs(output_dir, exist_ok=True)
-        initial_skill_library = MemoryStore().get_all()
+        initial_skill_library = []
+        if config.MEMORY_MODE == "global":
+            initial_skill_library = MemoryStore().get_all()
 
         print(f"输出目录: {output_dir}")
         print(f"初始知识库条数: {len(initial_skill_library)}")
@@ -129,15 +147,40 @@ class MusicStudio:
         try:
             melody_pm = pretty_midi.PrettyMIDI(result["melody_midi_path"])
             acc_pm = pretty_midi.PrettyMIDI(final_acc_midi_path)
-            combined = pretty_midi.PrettyMIDI()
+
+            # 从旋律 MIDI 推断 tempo
+            _, tempo_values = melody_pm.get_tempo_changes()
+            melody_tempo = float(tempo_values[0]) if len(tempo_values) > 0 else float(config.DEFAULT_TEMPO)
+
+            combined = pretty_midi.PrettyMIDI(initial_tempo=melody_tempo)
+
+            # 继承旋律 MIDI 的拍号和调号
+            for ts in melody_pm.time_signature_changes:
+                combined.time_signature_changes.append(pretty_midi.TimeSignature(ts.numerator, ts.denominator, ts.time))
+            for kc in melody_pm.key_signature_changes:
+                combined.key_signature_changes.append(pretty_midi.KeySignature(kc.key_number, kc.time))
+
+            # 确定统一时长：取旋律和伴奏的较短者，避免末尾不对齐
+            melody_end = melody_pm.get_end_time()
+            acc_end = acc_pm.get_end_time()
+            min_end = min(melody_end, acc_end)
 
             for inst in melody_pm.instruments:
                 inst.name = "Melody"
-                combined.instruments.append(inst)
+                # 截断旋律中超出统一时长的音符
+                inst.notes = [n for n in inst.notes if n.start < min_end]
+                if inst.notes:
+                    combined.instruments.append(inst)
 
             for inst in acc_pm.instruments:
                 inst.name = "Accompaniment"
-                combined.instruments.append(inst)
+                # 截断伴奏中超出统一时长的音符
+                inst.notes = [n for n in inst.notes if n.start < min_end]
+                if inst.notes:
+                    combined.instruments.append(inst)
+
+            if not combined.instruments:
+                raise ValueError("合并后没有音符")
 
             combined.write(final_midi_path)
             print(f"\n[Output] 合并 MIDI 已保存至: {final_midi_path}")

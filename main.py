@@ -55,9 +55,35 @@ def main():
         default=config.DEFAULT_NUM_CANDIDATES,
         help="每轮生成的伴奏候选数",
     )
-    
+    parser.add_argument(
+        "--no-reflection",
+        action="store_true",
+        default=False,
+        help="禁用反思节点（跳过 Reflection Agent）",
+    )
+    parser.add_argument(
+        "--memory-mode",
+        type=str,
+        choices=["none", "run", "global"],
+        default=config.MEMORY_MODE,
+        help="知识库作用域: none=不使用, run=运行内记忆, global=全局持久化",
+    )
+    parser.add_argument(
+        "--no-strategy",
+        action="store_true",
+        default=False,
+        help="禁用多策略生成（所有候选使用相同 prompt）",
+    )
+
     args = parser.parse_args()
-    
+
+    # 将 CLI 参数写入 config，供全局使用
+    if args.no_reflection:
+        config.ENABLE_REFLECTION = False
+    config.MEMORY_MODE = args.memory_mode
+    if args.no_strategy:
+        config.ENABLE_STRATEGY = False
+
     # 创建工作室
     studio = MusicStudio(
         max_iterations=args.max_iterations,

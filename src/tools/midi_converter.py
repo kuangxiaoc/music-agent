@@ -170,13 +170,15 @@ class REMIConverter:
         
         return output_path
     
-    def midi_to_remi(self, midi_path: str) -> str:
+    def midi_to_remi(self, midi_path: str, target_bars: Optional[int] = None) -> str:
         """
         将 MIDI 文件转换为 REMI token 序列
-        
+
         Args:
             midi_path: MIDI 文件路径
-        
+            target_bars: 如果指定，确保输出恰好包含这么多小节的 Bar_None token
+                         （用于补齐末尾无音符的空小节）
+
         Returns:
             REMI token 序列字符串
         """
@@ -221,7 +223,20 @@ class REMIConverter:
             tokens.append(f"Position_{position}")
             tokens.append(f"Pitch_{note.pitch}")
             tokens.append(f"Duration_{duration}")
-        
+
+        # 补齐末尾空小节：确保总小节数达到 target_bars
+        if target_bars is not None and last_bar < target_bars - 1:
+            for b in range(last_bar + 1, target_bars):
+                tokens.append(f"Bar_None")
+        elif target_bars is None:
+            # 未指定 target_bars 时，根据 MIDI 实际时长推断应有小节数并补齐
+            actual_end_time = pm.get_end_time()
+            total_steps = actual_end_time / seconds_per_step
+            inferred_bars = int(np.ceil(total_steps / self.steps_per_bar))
+            if inferred_bars > 0 and last_bar < inferred_bars - 1:
+                for b in range(last_bar + 1, inferred_bars):
+                    tokens.append(f"Bar_None")
+
         return " ".join(tokens)
     
     def tokens_to_pianoroll(

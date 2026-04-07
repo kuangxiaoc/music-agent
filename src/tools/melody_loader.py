@@ -45,7 +45,7 @@ class MelodyExcerptLoader:
         os.makedirs(output_dir, exist_ok=True)
         midi_path = os.path.join(output_dir, "melody.mid")
         excerpt_pm.write(midi_path)
-        remi_tokens = self.converter.midi_to_remi(midi_path)
+        remi_tokens = self.converter.midi_to_remi(midi_path, target_bars=bars)
         
         # 获取 tempo
         tempo = self._infer_tempo(excerpt_pm)
@@ -99,6 +99,7 @@ class MelodyExcerptLoader:
     def _slice_midi(self, melody_file: str, start_bar: int, bars: int) -> pretty_midi.PrettyMIDI:
         source_pm = pretty_midi.PrettyMIDI(melody_file)
         start_time, end_time = self._resolve_bar_window(source_pm, start_bar=start_bar, bars=bars)
+        target_duration = end_time - start_time
 
         excerpt_pm = pretty_midi.PrettyMIDI(initial_tempo=self._infer_tempo(source_pm))
         for ts in source_pm.time_signature_changes:
@@ -118,6 +119,7 @@ class MelodyExcerptLoader:
                     pretty_midi.KeySignature(kc.key_number, kc.time - start_time)
                 )
 
+        has_notes = False
         for inst in source_pm.instruments:
             new_inst = pretty_midi.Instrument(
                 program=inst.program,
@@ -139,11 +141,33 @@ class MelodyExcerptLoader:
                         end=clipped_end,
                     )
                 )
+                has_notes = True
             if new_inst.notes:
                 excerpt_pm.instruments.append(new_inst)
 
-        if not excerpt_pm.instruments:
+        if not has_notes:
             raise ValueError(f"切片后没有音符，无法生成旋律片段: {melody_file}")
+
+        # 确保 excerpt 时长覆盖完整的目标小节数。
+        # pretty_midi 的 get_end_time() 只返回最后一个音符的结束时间，
+        # 如果末尾有小节没有音符，会导致 scorer 和后续处理认为 MIDI 比预期短。
+        # 添加一个不可听的标记音符来撑满时长。
+        actual_end = excerpt_pm.get_end_time()
+        if actual_end < target_duration - 0.01:
+            # 使用第一轨，或创建一个静音轨来放置标记音符
+            if excerpt_pm.instruments:
+                marker_inst = excerpt_pm.instruments[0]
+            else:
+                marker_inst = pretty_midi.Instrument(program=0, name="marker")
+                excerpt_pm.instruments.append(marker_inst)
+            marker_inst.notes.append(
+                pretty_midi.Note(
+                    velocity=0,
+                    pitch=0,
+                    start=target_duration - 0.001,
+                    end=target_duration,
+                )
+            )
 
         return excerpt_pm
 
