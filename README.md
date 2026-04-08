@@ -2,55 +2,78 @@
 
 ## 项目概述
 
-当前默认版本聚焦一个更简单、更稳的首版工作流：
-
-固定现成旋律的 8 小节片段 -> 每轮生成 3 个伴奏候选 -> 用 `student_match_scorer` 打分 -> 按 `aggregated_score` 排序 -> 仅基于最佳伴奏继续改进下一轮。
-
-这版默认不再同时生成旋律和伴奏，也不再依赖复杂的反思路由来决定“改旋律还是改伴奏”。
+一个基于 LangGraph 的系统，用于为固定旋律生成伴奏。系统通过迭代生成多个候选伴奏，使用神经网络评分器评估匹配度，并通过反思机制分析高低分差异，为下一轮生成提供定向改写计划。
 
 ## 默认工作流
 
 ```text
 现成旋律片段
     ↓
-[Melody Agent] 加载 melody_example 或指定 MIDI 的 8 小节片段
+[Melody Agent] 加载指定 MIDI 的 8 小节片段
     ↓
-[Arranger Agent] 每轮生成 3 个伴奏候选
+[Arranger Agent] 每轮生成 N 个伴奏候选（可选多策略）
     ↓
-[Critic Agent] 分别评分并按 aggregated_score 排序
+[Critic Agent] 用 PairMatchScorer 评分并按 aggregated_score 排序
     ↓
-保留当前最佳候选
+[Reflection Agent] 分析候选差异，生成改写计划 + 沉淀经验（可选）
     ↓
-如未达到最大轮数，仅继续改伴奏
+保留当前最佳候选，如未达到最大轮数则继续下一轮
 ```
 
-## 当前设计原则
+## 实验模式
 
-- 默认只做“现成旋律 -> 生成伴奏”
-- 每轮固定生成多个候选，再按分数比较，不做单样本硬迭代
-- `problem_bars` 和 `prefix_delta_wrong` 只作为诊断参考，不作为自动决策依据
-- `Velocity` 不再作为 LLM 输出协议的一部分
-- REMI 默认协议现在只要求：`Bar_None`、`Position_X`、`Pitch_X`、`Duration_X`
+系统支持多种运行模式，用于消融实验和对比研究：
 
-## REMI 表示
+```bash
+# 完整模式（反思 + 运行内记忆 + 多策略）
+python main.py --max-iterations 3 --num-candidates 3
+
+# 无反思基线（仅评分排序，无迭代改进）
+python main.py --no-reflection --memory-mode none --max-iterations 1
+
+# 反思但无记忆
+python main.py --memory-mode none --max-iterations 3
+
+# Best-of-N 选择（无迭代，多候选选最佳）
+python main.py --no-reflection --memory-mode none --max-iterations 1 --num-candidates 3
+```
+
+### 知识库模式
+
+| `--memory-mode` | 行为 |
+|-----------------|------|
+| `none` | 不使用知识库 |
+| `run`（默认） | 运行内记忆，经验在 state 中传递，不持久化 |
+| `global` | 全局记忆，经验写入 `memory/skill_library.json` |
+
+
+## DSL 文本格式
 
 当前生成协议示例：
 
 ```text
-Bar_None Position_0 Pitch_60 Duration_8 Position_8 Pitch_64 Duration_8
+BAR 1
+P0: C3/8 E3/8 G3/8
+P8: G2/8 D3/8
+
+BAR 2
+P0: A2/8 E3/8 A3/8
+P8: E2/8 B2/8
 ```
 
 字段含义：
 
-- `Bar_None`：小节开始
-- `Position_X`：小节内位置，默认 0-15
-- `Pitch_X`：MIDI 音高
-- `Duration_X`：时值
+- `BAR N`：小节编号（必须按顺序从 1 到 8）
+- `PX`：小节内位置，P0-P15（16 分音符网格）
+- `音名/时值`：如 `C3/8`，音名（C3）+ 时值（8 个 16 分音符）
+- `EMPTY`：空小节标记
 
 说明：
 
-- LLM 提示词中不再要求输出 `Velocity_*`
-- MIDI 转换层仍兼容旧格式；如果输入 token 中没有力度，会自动使用默认力度 `80`
+- 同一位置多个音符构成和弦（如 `P0: C3/8 E3/8 G3/8`）
+- 音高范围：C2 (36) 到 C6 (84)（伴奏推荐）
+- 时值范围：1 到 16（不能跨小节）
+- 默认力度：80（MIDI 转换时使用）
 
 ## 评分说明
 
@@ -64,7 +87,8 @@ Bar_None Position_0 Pitch_60 Duration_8 Position_8 Pitch_64 Duration_8
 
 - 比较同一条旋律下多个伴奏候选时，优先看 `aggregated_score`
 - 不要把 `problem_bars` 或 `prefix_delta_wrong` 当作绝对真值
-- 目前默认流程不再用 `SCORE_THRESHOLD=0.8` 作为停止条件，停止条件是“达到最大候选轮数”
+- PairMatchScorer 本质是配对检索模型（区分原始配对 vs 非配对），不是音乐质量评估模型
+- 验证指标：acc@1=61.8%, MRR=0.703（POP909 数据集）
 
 ## 运行方式
 
@@ -78,7 +102,7 @@ pip install -r requirements.txt
 
 当前 LLM 配置在 [config.py](./config.py) 中。
 
-### 3. 运行默认流程
+### 3. 运行
 
 不指定旋律时，会从 [melody_example](./melody_example) 随机选择一个 MIDI 文件，并随机截取合法的 8 小节片段：
 
@@ -124,8 +148,11 @@ python3 main.py \
 | `--bars` | `8` | 片段长度，当前默认按 8 小节使用 |
 | `--melody-file` | 空 | 指定现成旋律 MIDI；不传则从 `melody_example/` 随机选 |
 | `--start-bar` | `-1` | 指定起始小节；不传则随机截取合法片段 |
-| `--num-candidates` | `3` | 每轮伴奏候选数量 |
+| `--num-candidates` | `2` | 每轮伴奏候选数量 |
 | `--max-iterations` | `5` | 最大候选轮数 |
+| `--no-reflection` | `false` | 禁用反思节点（Critic 后直接判断是否继续） |
+| `--memory-mode` | `run` | 知识库作用域：`none` / `run` / `global` |
+| `--no-strategy` | `false` | 禁用多策略生成（所有候选使用相同 prompt） |
 
 ## 输出结构
 
@@ -136,45 +163,67 @@ output/<timestamp>_<prompt>/
 ├── melody.mid                  # 固定旋律片段
 ├── candidate_r0_c0.mid         # 第 0 轮候选 0
 ├── candidate_r0_c1.mid         # 第 0 轮候选 1
-├── candidate_r0_c2.mid         # 第 0 轮候选 2
 ├── candidate_r1_c0.mid         # 后续轮候选
+├── ...
 ├── final_combined.mid          # 最终旋律+伴奏合并 MIDI
 └── history.json                # 运行历史与候选评分记录
 ```
 
 `history.json` 中会记录：
 
-- 本次 prompt
-- 实际使用的旋律源文件
-- 旋律片段起始小节
-- 每轮所有候选的分数
+- 本次 prompt、旋律源文件、片段起始小节
+- 每轮所有候选的分数和排序
 - 每轮被保留的最佳候选
+- Reflection 的 skill 和 suggestion
+- 运行内知识库快照
 - 最终输出 MIDI 路径
+
+## 数据集
+
+### POP909 子集
+
+位于 `out/keep/` 目录，共 369 首歌，每首包含：
+
+- `XXX_aligned.mid` — 对齐后的完整 MIDI（Track 0: MELODY, Track 1: PIANO）
+- `XXX_aligned_flute.mid` — 双轨 MIDI（旋律 Flute + 伴奏 Piano）
+- `aligned_chord_symbol.csv` — 和弦标注（offset_qb, root, quality, bass, local_key）
+
+旋律提取方式：Track 0（`name="MELODY"`, program=73/Flute）。
+伴奏提取方式：Track 1（`name="PIANO"`, program=0）。
+
+### 开发测试旋律
+
+`melody_example/` 目录包含单文件 `song244_melody_only.mid`，用于快速开发测试。
 
 ## 项目结构
 
 ```text
 .
 ├── README.md
-├── config.py
-├── main.py
+├── AGENTS.md                  # AI 助手项目上下文指南
+├── TODO_ISSUES.md             # 待办事项追踪
+├── config.py                  # 全局配置
+├── main.py                    # CLI 入口
 ├── requirements.txt
-├── melody_example/             # 现成旋律素材
-├── output/                     # 运行输出
+├── melody_example/             # 开发测试旋律（单文件）
+├── out/keep/                  # POP909 数据集子集（369 首）
+├── output/                    # 运行输出
+├── memory/                    # 全局知识库（仅 global 模式写入）
 ├── src/
-│   ├── graph.py                # 默认 LangGraph 工作流
-│   ├── state.py                # 状态定义
+│   ├── graph.py               # LangGraph 工作流定义
+│   ├── state.py               # 状态定义
 │   ├── nodes/
-│   │   ├── melody_agent.py     # 加载固定旋律片段
-│   │   ├── arranger_agent.py   # 生成多候选伴奏
-│   │   ├── critic_agent.py     # 评分排序
-│   │   └── reflection_agent.py # 旧实验代码，非默认路径
+│   │   ├── melody_agent.py    # 加载固定旋律片段
+│   │   ├── arranger_agent.py  # 生成多候选伴奏
+│   │   ├── critic_agent.py    # 评分排序
+│   │   └── reflection_agent.py# 分析差异 + 改写计划
 │   └── tools/
-│       ├── llm_client.py
-│       ├── melody_loader.py
-│       ├── midi_converter.py
-│       ├── scorer_wrapper.py
-│       └── feedback_generator.py
+│       ├── llm_client.py      # LLM 封装
+│       ├── melody_loader.py   # 旋律加载与切片
+│       ├── dsl_converter.py    # DSL ↔ MIDI ↔ Pianoroll 转换
+│       ├── scorer_wrapper.py  # 评分器封装
+│       ├── feedback_generator.py  # 反馈报告生成（备用）
+│       └── memory_store.py    # 知识库持久化
 └── student_match_scorer/       # 评分模型与独立 README
 ```
 
@@ -189,10 +238,3 @@ output/<timestamp>_<prompt>/
 - 读取旋律 MIDI 与伴奏 MIDI
 - 输出 `aggregated_score`
 - 提供窗口级和小节级诊断信息
-
-## 当前限制
-
-- 默认流程目前只支持“固定旋律 -> 生成伴奏”
-- 片段长度虽然保留了 `--bars` 参数，但当前设计和评分配置主要围绕 8 小节
-- 根流程不再使用记忆库作为核心机制
-- `reflection_agent.py` 仍在仓库中，但不是默认工作流的一部分

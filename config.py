@@ -3,7 +3,7 @@
 """
 
 # ============ LLM 配置 ============
-LLM_MODEL = "qwen3.5-flash"  # 可改为其他兼容 OpenAI 格式的模型
+LLM_MODEL = "qwen3-max-2026-01-23"  # 可改为其他兼容 OpenAI 格式的模型
 LLM_API_BASE = "https://dashscope.aliyuncs.com/compatible-mode/v1"  # 通义千问 API
 LLM_API_KEY = "sk-bd27fbdad54e424e9e2b0a931b135c9f"
 LLM_TEMPERATURE = 0.7
@@ -22,7 +22,7 @@ STEPS_PER_BAR = 16  # 每小节步数
 
 # ============ 数据源配置 ============
 MELODY_EXAMPLE_DIR = "melody_example"
-DEFAULT_NUM_CANDIDATES = 2  # 每轮生成的伴奏候选数
+DEFAULT_NUM_CANDIDATES = 3  # 每轮生成的伴奏候选数
 
 # ============ 输出配置 ============
 OUTPUT_DIR = "output"

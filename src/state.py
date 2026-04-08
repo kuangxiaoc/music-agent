@@ -15,8 +15,8 @@ class MusicStudioState(TypedDict):
     prompt: str  # 伴奏创作提示
     
     # ========== 生成内容 ==========
-    melody_tokens: str  # 旋律 REMI token 序列
-    acc_tokens: str  # 伴奏 REMI token 序列
+    melody_dsl: str  # 旋律 DSL 文本
+    acc_dsl: str  # 伴奏 DSL 文本
     melody_midi_path: str  # 旋律 MIDI 文件路径
     acc_midi_path: str  # 伴奏 MIDI 文件路径
     melody_source_file: str  # 旋律来源文件
@@ -37,6 +37,7 @@ class MusicStudioState(TypedDict):
     skill: str  # 本轮总结的经验
     improvement_suggestion: str  # 给下一轮的改进建议
     improvement_plan: Dict[str, Any]  # 结构化改进计划
+    stagnant_rounds: int  # 连续无改善轮数（用于 feedback 衰减）
     
     # ========== 流程控制 ==========
     iteration_count: int  # 当前迭代次数
@@ -72,8 +73,8 @@ def create_initial_state(
         prompt=prompt,
         
         # 生成内容
-        melody_tokens="",
-        acc_tokens="",
+        melody_dsl="",
+        acc_dsl="",
         melody_midi_path="",
         acc_midi_path="",
         melody_source_file="",
@@ -94,6 +95,7 @@ def create_initial_state(
         skill="",
         improvement_suggestion="",
         improvement_plan={},
+        stagnant_rounds=0,
         
         # 流程控制
         iteration_count=0,

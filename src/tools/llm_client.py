@@ -128,30 +128,47 @@ class LLMClient:
     
     def generate_melody(self, prompt: str, bars: int = 8) -> str:
         """
-        生成旋律 REMI tokens
+        生成旋律 DSL 文本
         
         Args:
             prompt: 创作提示（如"写一段欢快的C大调旋律"）
             bars: 小节数
         
         Returns:
-            REMI 格式的旋律 token 序列
+            DSL 格式的旋律文本
         """
-        system_prompt = """你是一位专业的作曲家。请根据用户的要求创作旋律。
+        system_prompt = f"""你是一位专业的作曲家。请根据用户的要求创作旋律。
 
-输出格式要求：使用 REMI (Revamped MIDI-derived) 事件序列格式，包含以下事件类型：
-- Bar: 表示小节开始，格式为 "Bar_None"
-- Position: 表示小节内位置，格式为 "Position_X"（X 为 0-15）
-- Pitch: 表示音高，格式为 "Pitch_X"（X 为 MIDI 音高，如 60 表示 C4）
-- Duration: 表示时值，格式为 "Duration_X"（X 为持续时间）
+输出格式要求：使用小节文本格式，精确输出 {bars} 个小节。
+
+格式规则：
+- 每个小节以 "BAR N" 开始（N 为 1 到 {bars}）
+- 小节内的位置用 "P0" 到 "P15" 表示（16分音符网格）
+- 音符格式为 "音名/时值"，如 "C4/8" 表示 C4 音高，8 个 16 分音符时值
+- 同一位置多个音符构成和弦，如 "P0: C3/8 E3/8 G3/8"
+- 空小节写 "EMPTY"
 
 示例输出：
-Bar_None Position_0 Pitch_60 Duration_8 Position_8 Pitch_64 Duration_8 ...
+BAR 1
+P0: C4/8 E4/8
+P8: G4/8
+
+BAR 2
+P0: A4/8
+P8: G4/8
+
+BAR 3
+EMPTY
+
+...（共 {bars} 个小节）
 
 请确保：
-1. 输出纯 REMI token 序列，不要有其他解释文字
-2. 旋律要有音乐性，符合调性和节奏逻辑
-3. 控制在指定的小节数内"""
+1. 严格输出 {bars} 个小节，按顺序从 BAR 1 到 BAR {bars}
+2. 音高范围：C2 到 C6
+3. 时值范围：1 到 16
+4. 音符不能跨小节
+5. 不要输出 Markdown 代码 fences
+6. 不要输出任何解释文字"""
         
         user_prompt = f"请创作一段 {bars} 小节的旋律。要求：{prompt}"
         return self.chat(user_prompt, system_prompt=system_prompt)
@@ -168,26 +185,29 @@ Bar_None Position_0 Pitch_60 Duration_8 Position_8 Pitch_64 Duration_8 ...
         
         Args:
             prompt: 原始创作提示
-            existing_melody: 现有旋律 REMI token 序列
+            existing_melody: 现有旋律 DSL 文本
             feedback: 反馈报告
             bars: 小节数
         
         Returns:
-            修改后的旋律 REMI token 序列
+            修改后的旋律 DSL 文本
         """
-        system_prompt = """你是一位专业的作曲家。请根据反馈修改现有旋律。
+        system_prompt = f"""你是一位专业的作曲家。请根据反馈修改现有旋律。
 
-输出格式要求：使用 REMI 事件序列格式，包含以下事件类型：
-- Bar: 表示小节开始，格式为 "Bar_None"
-- Position: 表示小节内位置，格式为 "Position_X"（X 为 0-15）
-- Pitch: 表示音高，格式为 "Pitch_X"（X 为 MIDI 音高，如 60 表示 C4）
-- Duration: 表示时值，格式为 "Duration_X"（X 为持续时间）
+输出格式要求：使用小节文本格式，精确输出 {bars} 个小节。
+
+格式规则：
+- 每个小节以 "BAR N" 开始（N 为 1 到 {bars}）
+- 小节内的位置用 "P0" 到 "P15" 表示
+- 音符格式为 "音名/时值"，如 "C4/8"
+- 同一位置多个音符构成和弦
+- 空小节写 "EMPTY"
 
 请确保：
-1. 输出纯 REMI token 序列，不要有其他解释文字
+1. 严格输出 {bars} 个小节
 2. 针对反馈中指出的问题进行改进
 3. 保持旋律整体风格和调性
-4. 控制在指定的小节数内"""
+4. 不要输出 Markdown 代码 fences"""
 
         user_prompt = f"原始要求：{prompt}\n\n"
         user_prompt += f"现有旋律：\n{existing_melody}\n\n"
@@ -198,7 +218,7 @@ Bar_None Position_0 Pitch_60 Duration_8 Position_8 Pitch_64 Duration_8 ...
     
     def generate_accompaniment(
         self,
-        melody_tokens: str,
+        melody_dsl: str,
         feedback: Optional[str] = None,
         skills: Optional[List[str]] = None,
         bars: int = 8,
@@ -208,10 +228,10 @@ Bar_None Position_0 Pitch_60 Duration_8 Position_8 Pitch_64 Duration_8 ...
         improvement_plan: Optional[Dict[str, Any]] = None,
     ) -> str:
         """
-        生成伴奏 REMI tokens
+        生成伴奏 DSL 文本
         
         Args:
-            melody_tokens: 旋律的 REMI token 序列
+            melody_dsl: 旋律的 DSL 文本
             feedback: 上一轮的反馈报告（如有）
             skills: 编曲经验库
             bars: 小节数
@@ -219,24 +239,30 @@ Bar_None Position_0 Pitch_60 Duration_8 Position_8 Pitch_64 Duration_8 ...
             candidate_index: 当前候选索引，用于增强多样性
         
         Returns:
-            REMI 格式的伴奏 token 序列
+            DSL 格式的伴奏文本
         """
-        system_prompt = """你是一位专业的编曲家。请根据给定的旋律创作伴奏。
+        system_prompt = f"""你是一位专业的编曲家。请根据给定的旋律创作伴奏。
 
-输出格式要求：使用 REMI (Revamped MIDI-derived) 事件序列格式，包含以下事件类型：
-- Bar: 表示小节开始，格式为 "Bar_None"
-- Position: 表示小节内位置，格式为 "Position_X"（X 为 0-15）
-- Pitch: 表示音高，格式为 "Pitch_X"（X 为 MIDI 音高，如 60 表示 C4）
-- Duration: 表示时值，格式为 "Duration_X"（X 为持续时间）
+输出格式要求：使用小节文本格式，精确输出 {bars} 个小节。
+
+格式规则：
+- 每个小节以 "BAR N" 开始（N 为 1 到 {bars}）
+- 小节内的位置用 "P0" 到 "P15" 表示（16分音符网格）
+- 音符格式为 "音名/时值"，如 "C3/8" 表示 C3 音高，8 个 16 分音符时值
+- 同一位置多个音符构成和弦，如 "P0: C3/8 E3/8 G3/8"
+- 空小节写 "EMPTY"
 
 请确保：
-1. 伴奏要与旋律和谐，注意和声进行
-2. 节奏要配合旋律，避免冲突
-3. 输出纯 REMI token 序列，不要有其他解释文字
-4. 控制在指定的小节数内
-5. 如果提供了当前最优伴奏与改进计划，请优先保留已经被评分证明有效的结构，只做必要改动"""
+1. 严格输出 {bars} 个小节，按顺序从 BAR 1 到 BAR {bars}
+2. 伴奏要与旋律和谐，注意和声进行
+3. 节奏要配合旋律，避免冲突
+4. 音高范围：C2 到 C6（伴奏应低于旋律）
+5. 时值范围：1 到 16
+6. 音符不能跨小节
+7. 不要输出 Markdown 代码 fences
+8. 如果提供了当前最优伴奏与改进计划，请优先保留已被评分证明有效的结构"""
 
-        user_prompt = f"旋律 REMI 序列：\n{melody_tokens}\n\n"
+        user_prompt = f"旋律：\n{melody_dsl}\n\n"
         user_prompt += f"请为这段 {bars} 小节的旋律创作伴奏。"
 
         if existing_accompaniment:
@@ -365,7 +391,7 @@ both
 
     def analyze_candidates(
         self,
-        melody_tokens: str,
+        melody_dsl: str,
         candidate_results: List[Dict[str, Any]],
         existing_skills: Optional[List[str]] = None,
         global_best_result: Optional[Dict[str, Any]] = None,
@@ -374,7 +400,7 @@ both
         分析多个伴奏候选的评分差异，总结经验并给出改进建议
         
         Args:
-            melody_tokens: 旋律 REMI token 序列
+            melody_dsl: 旋律 DSL 文本
             candidate_results: 候选结果列表，每个包含 {"index", "tokens", "score"}
             existing_skills: 已有的经验列表
         
@@ -408,12 +434,12 @@ both
 }
 
 关于 skill 字段的严格要求：
-- 必须是泛化规律，不包含具体 MIDI 音高数值（如"Pitch_60""MIDI 50-60"等）
-- 不包含具体小节号（如"第5小节""Bar 3"等）
+- 必须是泛化规律，不包含具体音高数值
+- 不包含具体小节号
 - 必须是跨歌曲可复用的经验，而非本次运行的局部观察
 - 长度控制在 50 字以内
 - 正确示例："伴奏音区应整体低于旋律，避免在旋律活跃段落与之竞争音域"
-- 错误示例："第5小节伴奏应降到 MIDI 50 以下"（含具体小节号和音高值）
+- 错误示例："第5小节伴奏应降到 C3 以下"（含具体小节号和音高值）
 
 要求：
 - 如果历史最优样本比分当前轮所有候选都高，优先解释为什么应继续沿用历史最优样本。
@@ -427,10 +453,10 @@ both
                 f"候选 {c['index']} | 分数: {c['score']:.4f}\n"
                 f"problem_bars: {c.get('problem_bars', [])}\n"
                 f"prefix_delta_wrong: {[round(value, 4) for value in c.get('prefix_delta_wrong', [])[:8]]}\n"
-                f"伴奏: {c['tokens'][:500]}{'...' if len(c['tokens']) > 500 else ''}"
+                f"伴奏:\n{c['tokens'][:600]}"
             )
         
-        user_prompt = f"【旋律 REMI】\n{melody_tokens[:800]}{'...' if len(melody_tokens) > 800 else ''}\n\n"
+        user_prompt = f"【旋律】\n{melody_dsl[:1000]}\n\n"
         user_prompt += "【候选伴奏及评分】\n" + "\n\n".join(candidates_info) + "\n\n"
 
         if global_best_result:
@@ -440,7 +466,7 @@ both
                 f"来自第 {global_best_result.get('iteration', 0) + 1} 轮候选 {global_best_result.get('index', -1)}\n"
                 f"problem_bars: {global_best_result.get('problem_bars', [])}\n"
                 f"prefix_delta_wrong: {[round(value, 4) for value in global_best_result.get('prefix_delta_wrong', [])[:8]]}\n"
-                f"伴奏: {str(global_best_result.get('tokens', ''))[:500]}\n\n"
+                f"伴奏:\n{str(global_best_result.get('tokens', ''))[:600]}\n\n"
             )
         
         if existing_skills:

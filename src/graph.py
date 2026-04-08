@@ -197,7 +197,7 @@ class MusicStudio:
             "start_bar": result["source_start_bar"],
             "tempo": result.get("melody_tempo", 120.0),
             "midi_path": result["melody_midi_path"],
-            "tokens_preview": result.get("melody_tokens", "")[:200],
+            "dsl_preview": result.get("melody_dsl", "")[:300],
         }
         
         # 从 history 中提取各阶段记录

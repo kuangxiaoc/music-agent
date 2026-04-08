@@ -14,7 +14,7 @@ import pretty_midi
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 import config
-from src.tools.midi_converter import REMIConverter
+from src.tools.dsl_converter import DSLConverter
 
 
 @dataclass
@@ -23,13 +23,13 @@ class MelodyExcerpt:
     start_bar: int
     bars: int
     midi_path: str
-    remi_tokens: str
+    dsl_text: str  # 旋律的 DSL 文本
     tempo: float  # 旋律的 tempo
 
 
 class MelodyExcerptLoader:
-    def __init__(self, converter: Optional[REMIConverter] = None):
-        self.converter = converter or REMIConverter()
+    def __init__(self, converter: Optional[DSLConverter] = None):
+        self.converter = converter or DSLConverter()
 
     def load_excerpt(
         self,
@@ -45,7 +45,7 @@ class MelodyExcerptLoader:
         os.makedirs(output_dir, exist_ok=True)
         midi_path = os.path.join(output_dir, "melody.mid")
         excerpt_pm.write(midi_path)
-        remi_tokens = self.converter.midi_to_remi(midi_path, target_bars=bars)
+        dsl_text = self.converter.midi_to_dsl(midi_path, target_bars=bars)
         
         # 获取 tempo
         tempo = self._infer_tempo(excerpt_pm)
@@ -55,7 +55,7 @@ class MelodyExcerptLoader:
             start_bar=excerpt_start_bar,
             bars=bars,
             midi_path=midi_path,
-            remi_tokens=remi_tokens,
+            dsl_text=dsl_text,
             tempo=tempo,
         )
 
@@ -121,6 +121,10 @@ class MelodyExcerptLoader:
 
         has_notes = False
         for inst in source_pm.instruments:
+            # 只提取旋律轨（program=73, flute）
+            if inst.program != 73:
+                continue
+
             new_inst = pretty_midi.Instrument(
                 program=inst.program,
                 is_drum=inst.is_drum,

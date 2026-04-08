@@ -7,6 +7,7 @@ import os
 from typing import Any, Dict, List
 
 from src.tools.scorer_wrapper import ScorerWrapper
+from src.tools.reflection_strategy import update_stagnant_count
 
 
 _scorer = None
@@ -107,8 +108,15 @@ def critic_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
     dedup_warnings = list(dict.fromkeys(all_warnings))
     best_result = global_best_result
 
+    # 更新连续无改善轮数
+    new_stagnant = update_stagnant_count(
+        current_best_score=best_result["score"],
+        previous_best_score=previous_global_score,
+        current_stagnant=state.get("stagnant_rounds", 0),
+    )
+
     return {
-        "acc_tokens": best_result["tokens"],
+        "acc_dsl": best_result["tokens"],
         "acc_midi_path": best_result["midi_path"],
         "current_score": best_result["score"],
         "problem_bars": best_result["problem_bars"],
@@ -117,6 +125,7 @@ def critic_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
         "selected_candidate_index": selected_candidate_index,
         "round_best_result": round_best_result,
         "global_best_result": global_best_result,
+        "stagnant_rounds": new_stagnant,
         "warnings": dedup_warnings,
         "iteration_count": iteration_count + 1,
         "candidate_round": iteration_count + 1,

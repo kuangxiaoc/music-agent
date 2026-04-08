@@ -9,11 +9,18 @@ from typing import Any, Dict, List
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from src.tools.llm_client import LLMClient
-from src.tools.midi_converter import REMIConverter
+from src.tools.dsl_converter import DSLConverter
 import config
 
 
-_llm_client = None
+_llm_clients = {}
+
+STRATEGY_TEMPERATURES = {
+    "conservative": 0.5,
+    "balanced": 0.7,
+    "exploratory": 0.9,
+}
+DEFAULT_TEMPERATURE = 0.7
 
 
 def _candidate_strategy(candidate_index: int, num_candidates: int) -> str:
@@ -24,17 +31,17 @@ def _candidate_strategy(candidate_index: int, num_candidates: int) -> str:
     return "balanced"
 
 
-def _get_llm_client() -> LLMClient:
-    global _llm_client
-    if _llm_client is None:
-        _llm_client = LLMClient()
-    return _llm_client
+def _get_llm_client(temperature: float = DEFAULT_TEMPERATURE) -> LLMClient:
+    key = round(temperature, 2)
+    if key not in _llm_clients:
+        _llm_clients[key] = LLMClient(temperature=temperature)
+    return _llm_clients[key]
 
 
 def arranger_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
     print("\n[Arranger Agent] 正在生成伴奏候选...")
 
-    melody_tokens = state["melody_tokens"]
+    melody_dsl = state["melody_dsl"]
     bars = state.get("bars", 8)
     melody_tempo = state.get("melody_tempo", 120)
     improvement_suggestion = state.get("improvement_suggestion", "")
@@ -42,12 +49,11 @@ def arranger_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
     skill_library = state.get("skill_library", [])
     iteration_count = state.get("iteration_count", 0)
     num_candidates = state.get("num_candidates", 3)
-    best_accompaniment = state.get("acc_tokens", "")
+    best_accompaniment = state.get("acc_dsl", "")
     output_dir = state["output_dir"]
 
-    llm = _get_llm_client()
     # 使用旋律的 tempo 创建 converter
-    converter = REMIConverter(default_tempo=int(melody_tempo))
+    converter = DSLConverter(target_bars=bars, default_tempo=int(melody_tempo))
 
     if iteration_count == 0:
         print(f"[Arranger Agent] 首轮生成 {num_candidates} 个伴奏候选...")
@@ -60,8 +66,10 @@ def arranger_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
     candidates: List[Dict[str, Any]] = []
     for candidate_index in range(num_candidates):
         strategy = _candidate_strategy(candidate_index, num_candidates) if config.ENABLE_STRATEGY else None
-        acc_tokens = llm.generate_accompaniment(
-            melody_tokens=melody_tokens,
+        temp = STRATEGY_TEMPERATURES.get(strategy, DEFAULT_TEMPERATURE) if config.ENABLE_STRATEGY else DEFAULT_TEMPERATURE
+        llm = _get_llm_client(temperature=temp)
+        acc_dsl = llm.generate_accompaniment(
+            melody_dsl=melody_dsl,
             feedback=improvement_suggestion if improvement_suggestion else None,
             skills=skill_library if skill_library else None,
             bars=bars,
@@ -71,14 +79,14 @@ def arranger_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
             improvement_plan=improvement_plan if improvement_plan else None,
         )
         midi_path = os.path.join(output_dir, f"candidate_r{iteration_count}_c{candidate_index}.mid")
-        converter.remi_to_midi(acc_tokens, midi_path)
-        print(f"[Arranger Agent] 候选 {candidate_index} ({strategy}) 已保存: {midi_path}")
+        converter.dsl_to_midi(acc_dsl, midi_path, tempo=melody_tempo)
+        print(f"[Arranger Agent] 候选 {candidate_index} ({strategy}, temp={temp:.1f}) 已保存: {midi_path}")
 
         candidates.append(
             {
                 "index": candidate_index,
                 "strategy": strategy,
-                "tokens": acc_tokens,
+                "tokens": acc_dsl,  # 保留 tokens 键名，内容为 DSL
                 "midi_path": midi_path,
             }
         )

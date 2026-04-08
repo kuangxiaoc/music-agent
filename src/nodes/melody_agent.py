@@ -44,7 +44,7 @@ def melody_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
     }
 
     return {
-        "melody_tokens": excerpt.remi_tokens,
+        "melody_dsl": excerpt.dsl_text,
         "melody_midi_path": excerpt.midi_path,
         "melody_source_file": excerpt.source_file,
         "source_start_bar": excerpt.start_bar,

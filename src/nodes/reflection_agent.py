@@ -10,6 +10,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from src.tools.llm_client import LLMClient
 from src.tools.memory_store import MemoryStore
+from src.tools.reflection_strategy import apply_feedback_decay, get_feedback_level
 import config
 
 
@@ -34,7 +35,7 @@ def reflection_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
     """
     print("\n[Reflection Agent] 正在分析候选差异...")
 
-    melody_tokens = state["melody_tokens"]
+    melody_dsl = state["melody_dsl"]
     candidate_results = state.get("candidate_results", [])
     existing_skills = state.get("skill_library", [])
     iteration_count = state.get("iteration_count", 0)
@@ -57,7 +58,7 @@ def reflection_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
 
     # 调用 LLM 分析
     analysis = llm.analyze_candidates(
-        melody_tokens=melody_tokens,
+        melody_dsl=melody_dsl,
         candidate_results=candidate_results,
         existing_skills=existing_skills,
         global_best_result=global_best_result,
@@ -66,6 +67,13 @@ def reflection_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
     skill = analysis.get("skill", "")
     suggestion = analysis.get("suggestion", "")
     plan = analysis.get("plan", {})
+
+    # 应用 feedback 衰减
+    stagnant_rounds = state.get("stagnant_rounds", 0)
+    feedback_level = get_feedback_level(stagnant_rounds)
+    if feedback_level != "full":
+        suggestion, plan = apply_feedback_decay(suggestion, plan, stagnant_rounds)
+        print(f"[Reflection Agent] feedback 衰减: level={feedback_level}, stagnant_rounds={stagnant_rounds}")
 
     # 运行内知识库：始终更新 state 中的 skill_library
     updated_skills = list(existing_skills)
