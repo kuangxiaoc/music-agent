@@ -577,7 +577,9 @@ class DSLConverter:
         Returns:
             输出路径
         """
-        events = self.parse_dsl(dsl_text)
+        events, repairs = self.parse_dsl_with_repair(dsl_text)
+        if repairs:
+            print(f"[DSL Converter] 自动修复 {len(repairs)} 处格式问题")
         tempo = tempo or self.default_tempo
         
         # 创建 MIDI

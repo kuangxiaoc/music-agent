@@ -4,17 +4,17 @@
 
 ## 项目概述
 
-**多智能体协作符号音乐创作系统** - 一个基于 LangGraph 的系统，用于为固定旋律生成伴奏。系统通过迭代生成多个候选伴奏，使用神经网络评分器评估匹配度，并通过反思机制分析高低分差异，为下一轮生成提供定向改写计划。
+**多智能体协作符号音乐创作系统** - 一个基于 LangGraph 的系统，用于为固定旋律生成伴奏。系统通过迭代生成多个候选伴奏，使用神经网络评分器评估匹配度，并通过反思机制分析高低分差异，学习评分器偏好，为下一轮生成提供改进方向。
 
 ### 核心技术栈
 
 - **LangGraph**: 工作流编排框架，定义智能体协作流程
-- **LangChain + OpenAI 兼容 API**: LLM 调用层（默认使用通义千问 Qwen）
+- **LangChain + OpenAI 兼容 API**: LLM 调用层（支持 Qwen、BigModel、DMXAPI 等多提供商）
 - **DSL 文本格式**: 基于小节的符号音乐表示，用于 LLM 输出和 MIDI 转换
 - **PyTorch**: 评分模型推理
 - **pretty_midi**: MIDI 文件处理
 
-### 系统架构
+### 系统架构（偏好学习版）
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -32,14 +32,25 @@
 │                              │                           │    │
 │                    ┌─────────▼─────────┐            (END)   │
 │                    │ ReflectionAgent    │                   │
-│                    │ (分析+沉淀)         │                   │
+│                    │ (偏好学习+差异洞察) │                   │
 │                    └─────────┬─────────┘                   │
 │                              │                              │
 │                    ┌─────────▼─────────┐                   │
 │                    │ 下一轮 Arranger   │                   │
+│                    │ (带 scorer_preferences)               │
 │                    └───────────────────┘                   │
 └─────────────────────────────────────────────────────────────────┘
 ```
+
+### 协作模式
+
+系统支持 3 种协作模式，通过 `--mode` 参数切换：
+
+| 模式 | 架构 | 说明 | 适用场景 |
+|------|------|------|----------|
+| `single` | Melody → Arranger → Critic → END | 单次生成 + 评分，不迭代 | Baseline 对比 |
+| `feedback` | Melody → Arranger → Critic → (循环) | 评分反馈迭代 | 验证评分改进 |
+| `full` | Melody → Arranger → Critic → Reflection → (循环) | 完整反思学习 | 默认研究模式 |
 
 ### 工作流程
 
@@ -48,72 +59,52 @@
 Melody → Arranger → Critic → Reflection → (循环到 Arranger 或 END)
 ```
 
-无反思模式（`--no-reflection`）：
-```
-Melody → Arranger → Critic → (循环到 Arranger 或 END)
-```
-
-### 知识库三级隔离
-
-知识库行为由 `config.MEMORY_MODE` 控制：
-
-| 模式 | CLI 参数 | 行为 |
-|------|----------|------|
-| `none` | `--memory-mode none` | 不使用知识库，skill 不写入 state |
-| `run` (默认) | `--memory-mode run` | 运行内记忆，skill 存在 state 中传递，不持久化到文件 |
-| `global` | `--memory-mode global` | 全局记忆，skill 持久化到 `memory/skill_library.json` |
+Reflection 输出：
+- `scorer_preferences`: 从高低分候选差异中学习到的评分器偏好
+- `contrast_insight`: 高低分候选的关键差异分析
 
 ### 实验模式开关
 
 | CLI 参数 | config 字段 | 说明 |
 |----------|-------------|------|
 | `--no-reflection` | `ENABLE_REFLECTION` | 禁用 Reflection 节点，Critic 后直接判断是否继续 |
-| `--memory-mode {none,run,global}` | `MEMORY_MODE` | 知识库作用域 |
+| `--memory-mode {none,run,global}` | `MEMORY_MODE` | 知识库作用域（当前未使用） |
 | `--no-strategy` | `ENABLE_STRATEGY` | 禁用多策略生成，所有候选使用相同 prompt |
-
-### Reflection 输出分层
-
-Reflection Agent 输出两类内容：
-
-- **`skill`**（泛化经验）：可跨歌曲复用的编曲规律，不含具体 MIDI 音高值或小节号，长度控制在 50 字以内。根据 MEMORY_MODE 决定是否写入知识库。
-- **`suggestion`**（局部建议）：包含具体音高、小节号的改写建议，仅供当前轮次使用，不持久化。
 
 ## 目录结构
 
 ```
 .
-├── config.py              # 全局配置（LLM、评分器、MIDI、知识库、实验模式参数）
+├── config.py              # 全局配置（LLM 多提供商、评分器、MIDI、实验模式参数）
 ├── main.py                # CLI 入口，参数解析
 ├── requirements.txt       # Python 依赖
 │
 ├── src/
 │   ├── graph.py           # LangGraph 工作流定义 + 结果导出
-│   ├── state.py           # 状态类型定义 (MusicStudioState)
+│   ├── state.py           # 状态类型定义 (MusicStudioState，13 个字段)
 │   │
 │   ├── nodes/             # 智能体节点
 │   │   ├── melody_agent.py     # 加载/截取旋律片段
-│   │   ├── arranger_agent.py   # 调用 LLM 生成伴奏候选（多策略可选）
+│   │   ├── arranger_agent.py   # 调用 LLM 生成伴奏候选（带偏好指导）
 │   │   ├── critic_agent.py     # 评分 + 排序 + 保留全局最佳
-│   │   └── reflection_agent.py # 分析差异 + 结构化改写计划 + 知识沉淀
+│   │   └── reflection_agent.py # 分析差异 + 学习偏好
 │   │
 │   └── tools/             # 工具模块
-│       ├── llm_client.py       # LLM 封装（OpenAI 兼容，含候选分析与 JSON 计划解析）
-│       ├── dsl_converter.py    # DSL ↔ MIDI ↔ Pianoroll 转换（支持 target_bars 补齐空小节）
+│       ├── llm_client.py       # LLM 封装（多提供商 + 速率限制）
+│       ├── dsl_converter.py    # DSL ↔ MIDI 转换（含自动修复）
 │       ├── scorer_wrapper.py   # 评分器封装
-│       ├── feedback_generator.py  # 反馈报告生成（当前未在工作流中使用）
-│       ├── melody_loader.py    # 旋律文件加载（含切片补齐）
-│       └── memory_store.py     # 知识库持久化
+│       ├── melody_loader.py    # 旋律文件加载
+│       └── memory_store.py     # 知识库持久化（当前未使用）
 │
 ├── student_match_scorer/  # 独立评分器子模块
 │   ├── mel_acc_student/   # 评分模型代码
 │   ├── checkpoints/       # 模型权重 (best_model.pth)
 │   └── examples/          # 示例 MIDI 文件
 │
-├── out/keep/              # POP909 数据集子集（369 首，含 aligned_flute.mid 和 aligned.mid）
-├── melody_example/        # 单文件旋律素材（用于开发测试）
+├── out/keep/              # POP909 数据集子集（369 首）
+├── melody_example/        # 单文件旋律素材
 ├── output/                # 运行输出目录
-└── memory/                # 全局知识库存储（仅 MEMORY_MODE=global 时写入）
-    └── skill_library.json # 编曲经验库
+└── memory/                # 全局知识库存储
 ```
 
 ## 构建与运行
@@ -129,40 +120,29 @@ source .venv/bin/activate  # Linux/macOS
 pip install -r requirements.txt
 ```
 
-### 配置 API Key
+### 配置 API
 
-编辑 `config.py` 或设置环境变量：
+编辑 `config.py` 选择提供商：
 
 ```python
-# config.py
-LLM_API_KEY = "your-api-key-here"
-```
-
-```bash
-# 或使用环境变量
-export OPENAI_API_KEY="your-api-key-here"
+# API 提供商选择: "qwen", "dmxapi", "bigmodel"
+LLM_PROVIDER = "bigmodel"
 ```
 
 ### 运行命令
 
 ```bash
-# 默认运行（从 melody_example 随机选择旋律，含反思+运行内记忆）
+# 默认运行
 python main.py
 
-# 指定伴奏风格
-python main.py --prompt "写一个爵士风格的钢琴伴奏"
-
 # 指定旋律文件和起始小节
-python main.py --melody-file melody_example/song244_melody_only.mid --start-bar 0
+python main.py --melody-file out/keep/135/135_aligned_flute.mid --start-bar 10
 
 # 调整候选数和迭代轮数
 python main.py --num-candidates 3 --max-iterations 5
 
 # 禁用反思（基线对比实验）
 python main.py --no-reflection --memory-mode none --max-iterations 1
-
-# 仅单次生成，不做多候选选择
-python main.py --no-reflection --memory-mode none --max-iterations 1 --num-candidates 1 --no-strategy
 ```
 
 ### CLI 参数
@@ -175,9 +155,23 @@ python main.py --no-reflection --memory-mode none --max-iterations 1 --num-candi
 | `--start-bar` | `-1` | 起始小节（-1 表示随机） |
 | `--num-candidates` | `2` | 每轮候选数 |
 | `--max-iterations` | `5` | 最大迭代轮数 |
+| `--mode` | `full` | 协作模式: `single` / `feedback` / `full` |
 | `--no-reflection` | `false` | 禁用反思节点 |
-| `--memory-mode` | `run` | 知识库作用域：`none` / `run` / `global` |
+| `--memory-mode` | `run` | 知识库作用域 |
 | `--no-strategy` | `false` | 禁用多策略生成 |
+
+### 批量实验脚本
+
+```bash
+# 运行批量实验（5 首歌曲，3 种模式对比）
+python run_experiment.py --num-songs 5 --modes all
+
+# 指定模式对比
+python run_experiment.py --num-songs 5 --modes full feedback single
+
+# 分析实验结果
+python analyze_results.py experiment_results/exp_YYYYMMDD_HHMMSS
+```
 
 ## 核心概念
 
@@ -203,18 +197,15 @@ P8: E2/8 B2/8
 | `EMPTY` | `EMPTY` | 空小节标记 |
 
 **注意**：
-- 同一位置多个音符构成和弦（如 `P0: C3/8 E3/8 G3/8`）
+- 同一位置多个音符构成和弦
 - 音高范围：C2 (36) 到 C6 (84)（伴奏推荐）
 - 时值范围：1 到 16（不能跨小节）
-- 默认力度：80（MIDI 转换时使用）
+- DSL 解析器支持自动修复跨小节音符、重复音高等格式问题
 
 ### 评分机制
 
 评分器 (`student_match_scorer`) 输出：
-
 - `aggregated_score`: 总分，用于候选排序
-- `prefix_delta_wrong`: 每小节增量分数（仅供参考）
-- `problem_bars`: 问题小节索引（仅供参考）
 
 **重要**: 分数主要用于候选间**相对比较**，不作为绝对评级标准。
 
@@ -224,129 +215,71 @@ P8: E2/8 B2/8
 
 - 训练数据集：POP909
 - 验证指标：acc@1=61.8%, MRR=0.703
-- 本质是旋律-伴奏**配对检索模型**（区分原始配对 vs 非配对），不是音乐质量评估模型
-
-### POP909 数据集
-
-位于 `out/keep/` 目录，共 369 首歌，每首包含：
-- `XXX_aligned.mid` — 对齐后的完整 MIDI（Track 0: MELODY/Flute, Track 1: PIANO）
-- `XXX_aligned_flute.mid` — 双轨 MIDI（旋律+伴奏）
-- `aligned_chord_symbol.csv` — 和弦标注（offset_qb, root, quality, bass, local_key）
-
-### 反思与知识库
-
-**Reflection Agent** 职责：
-
-1. **分析候选差异** - 对比旋律和高/低分候选伴奏
-2. **提取证据** - 使用 `problem_bars` 和 `prefix_delta_wrong` 辅助定位问题
-3. **生成建议** - 给下一轮 Arranger 输出文字建议与结构化改写计划
-4. **沉淀经验** - 提取泛化的可迁移编曲规律（不含具体音高/小节号）
-
-**当前结构化计划**:
-
-```json
-{
-  "skill": "泛化经验（不含具体音高/小节号）",
-  "preserve": ["下一轮必须保留的高分特征"],
-  "adjust": ["下一轮优先修改的位置或模式"],
-  "avoid": ["下一轮应避免重犯的问题"],
-  "evidence": ["评分差异依据"],
-  "suggestion": "具体改写建议（可包含具体音高/小节，供本轮使用）"
-}
-```
+- 本质是旋律-伴奏**配对检索模型**，不是音乐质量评估模型
 
 ### 工作流状态 (MusicStudioState)
 
-核心状态字段：
+简化后的 13 个核心字段：
 
 ```python
 class MusicStudioState(TypedDict):
-    # 输入
+    # ========== 核心内容 ==========
     prompt: str                    # 伴奏提示
-
-    # 生成内容
     melody_dsl: str               # 旋律 DSL 文本
     acc_dsl: str                  # 当前最佳伴奏 DSL 文本
     melody_midi_path: str          # 旋律 MIDI 路径
     acc_midi_path: str             # 伴奏 MIDI 路径
     melody_tempo: float            # 旋律的 tempo (BPM)
+
+    # ========== 来源信息 ==========
+    melody_source_file: str        # 旋律来源文件
+    source_start_bar: int          # 起始小节
+
+    # ========== 当前轮次（临时）==========
     candidate_results: List[Dict]  # 当前轮候选评分结果
-    round_best_result: Dict        # 当前轮最佳候选
+
+    # ========== 最佳结果（持久）==========
     global_best_result: Dict       # 全局历史最佳候选
 
-    # 评分结果
-    current_score: float           # 当前全局最佳分数
+    # ========== 偏好学习 ==========
+    scorer_preferences: str        # 学习到的评分器偏好
+    contrast_insight: str          # 高低分差异洞察
 
-    # 反思与知识库
-    skill_library: List[str]       # 运行内知识库
-    skill: str                     # 本轮总结的泛化经验
-    improvement_suggestion: str    # 给下一轮的局部建议
-    improvement_plan: Dict         # preserve / adjust / avoid / evidence
-
-    # 流程控制
+    # ========== 流程控制 ==========
     iteration_count: int           # 当前迭代次数
-    max_iterations: int            # 最大迭代次数
-    num_candidates: int            # 每轮候选数
+    stagnant_rounds: int           # 连续无改进轮数
 
-    # 历史记录
+    # ========== 历史记录 ==========
     history: List[Dict]            # 迭代历史记录
+
+    # ========== 配置与输出 ==========
+    bars: int                      # 小节数
+    output_dir: str                # 输出目录
 ```
 
-## 开发规范
+## 配置说明
 
-### 代码风格
-
-- 使用 Python 类型注解 (`TypedDict`, `Optional`, `List` 等)
-- 模块路径处理：使用 `sys.path.insert(0, ...)` 确保导入正确
-- 延迟初始化：LLM 客户端、评分器等使用全局变量 + 懒加载
-
-### 模块依赖关系
-
-```
-main.py
-    └── src/graph.py (MusicStudio)
-            ├── src/state.py (状态定义)
-            └── src/nodes/
-                    ├── melody_agent.py
-                    │       └── src/tools/melody_loader.py
-                    │               └── src/tools/dsl_converter.py
-                    ├── arranger_agent.py
-                    │       ├── src/tools/llm_client.py
-                    │       └── src/tools/dsl_converter.py
-                    ├── critic_agent.py
-                    │       └── src/tools/scorer_wrapper.py
-                    │               └── student_match_scorer/
-                    └── reflection_agent.py
-                            ├── src/tools/llm_client.py
-                            └── src/tools/memory_store.py
-```
-
-### 配置修改
-
-所有关键配置集中在 `config.py`：
+### LLM 多提供商配置
 
 ```python
-# LLM 配置
-LLM_MODEL = "qwen3.5-flash"
-LLM_API_BASE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-LLM_TEMPERATURE = 0.7
+# config.py
 
-# 评分配置
-MAX_ITERATIONS = 5
-WINDOW_BARS = 8
+# API 提供商选择: "qwen", "dmxapi", "bigmodel"
+LLM_PROVIDER = "bigmodel"
 
-# MIDI 配置
-DEFAULT_TEMPO = 120
-STEPS_PER_BAR = 16
+# 通义千问配置
+QWEN_MODEL = "qwen3-max-2026-01-23"
+QWEN_API_BASE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 
-# 知识库配置
-MEMORY_DIR = "memory"
-SKILL_LIBRARY_FILE = "skill_library.json"
+# DMXAPI 配置（免费，每分钟5次限制）
+DMXAPI_MODEL = "glm-5.1-free"
+DMXAPI_BASE = "https://www.dmxapi.cn/v1"
+DMXAPI_RATE_LIMIT = 5
 
-# 实验模式配置
-MEMORY_MODE = "run"           # "none" | "run" | "global"
-ENABLE_REFLECTION = True      # 是否启用反思节点
-ENABLE_STRATEGY = True        # 是否启用多策略生成
+# BigModel 配置（智谱 AI 官方）
+BIGMODEL_MODEL = "glm-4.7"
+BIGMODEL_API_BASE = "https://open.bigmodel.cn/api/paas/v4/"
+BIGMODEL_RATE_LIMIT = 100
 ```
 
 ## 输出文件结构
@@ -359,35 +292,63 @@ output/<timestamp>_<prompt>/
 ├── candidate_r0_c0.mid     # 第 0 轮候选 0
 ├── candidate_r0_c1.mid     # 第 0 轮候选 1
 ├── ...
-├── final_combined.mid      # 合并 MIDI（含 tempo/拍号/调号继承）
-└── history.json            # 运行历史记录（含 workflow / 计划 / 最佳候选）
+├── final_combined.mid      # 合并 MIDI
+└── history.json            # 运行历史记录
 ```
 
-`history.json` 当前包含：
+`history.json` 包含：
+- `summary`: 最终分数、最佳轮次、最佳候选索引
+- `melody`: 旋律来源、tempo、DSL 预览
+- `workflow`: 每轮 arranger/critic/reflection 的输入输出
+- `final_output`: 最终导出的文件路径
 
-- `summary`
-  - `final_score`
-  - `global_best_iteration`
-  - `global_best_candidate_index`
-  - `skill_library`（运行内知识库快照）
-- `melody`
-  - 本次旋律来源、tempo、tokens 预览
-- `workflow`
-  - 每轮 `arranger / critic / reflection` 的输入输出摘要
-- `final_output`
-  - 最终导出的 melody / accompaniment / combined MIDI 路径
+## 实验结果总结（2026-04）
+
+### 验证实验统计
+
+| 日期 | 歌曲 | 最终分数 | 最佳轮次 | 状态 |
+|------|------|----------|----------|------|
+| 4/10 | song244 | -1.72 | R2 | 中等 |
+| 4/10 | song244 | **+0.997** | R4 | ✅ 成功 |
+| 4/10 | song244 | **+0.087** | R3 | ✅ 成功 |
+| 4/11 | song244 | -6.30 | R4 | 失败 |
+| 4/11 | song244 | -3.27 | R0 | 失败 |
+| 4/14 | song300 | -8.89 | R1 | 失败 |
+
+### 关键发现
+
+1. **成功率不稳定**
+   - 前 3 组实验：67% 达到正分
+   - 后 3 组实验：0% 达到正分
+
+2. **偏好学习矛盾问题**
+   - 成功实验：偏好方向一致（始终强调"低音区"、"三和弦"）
+   - 失败实验：偏好方向摇摆（如：中音区→低音区→极低音区）
+
+3. **根本原因**
+   - 评分器噪声敏感：当分数差距小时，Reflection 从噪声中提取错误偏好
+   - 缺乏偏好记忆：每轮独立学习，可能覆盖之前的有效偏好
+   - LLM 生成随机性：即使学习了正确偏好，生成结果仍可能偏离
+
+### 待改进方向
+
+1. **偏好稳定性检测** - 当新偏好与旧偏好矛盾时，保留历史最优偏好
+2. **早停机制** - 连续 2 轮无改进时停止迭代
+3. **扩大候选数量** - 增加找到高质量样本的概率
+4. **偏好置信度评估** - 根据分数差距调整偏好可信度
 
 ## 已修复问题
 
-1. **`infer_total_bars` 不一致**：`scorer/midi_utils.py` 和 `melody_loader.py` 返回值差 1（已修复，统一为 `len(downbeats) - 1`）
-2. **全局知识库污染**：每次运行都写入同一全局文件（已修复，默认 `MEMORY_MODE="run"`，仅运行内记忆）
-3. **Reflection 输出混淆**：局部建议与可迁移规则未分层（已修复，skill 必须泛化、不含具体值）
-4. **MIDI 切片不补齐**：末尾空小节被截断（已修复，`_slice_midi` 补齐标记音符）
-5. **DSL 丢失空小节**：`midi_to_dsl` 不输出末尾无音符小节（已修复，新增 `target_bars` 参数）
-6. **合并 MIDI 缺元信息**：`final_combined.mid` 丢失 tempo/拍号/调号（已修复，继承旋律 MIDI）
-7. **合并 MIDI 长度不对齐**：旋律和伴奏时长不同导致错位（已修复，取较短者截断）
-8. **无实验模式开关**：无法做干净消融实验（已修复，新增 `--no-reflection`、`--memory-mode`、`--no-strategy`）
-9. **从 REMI 迁移到 DSL**：音乐表示方案从 REMI tokens 迁移到基于小节的 DSL 文本格式（已完成）
+1. **`infer_total_bars` 不一致**：统一为 `len(downbeats) - 1`
+2. **全局知识库污染**：默认 `MEMORY_MODE="run"`
+3. **DSL 跨小节音符**：`parse_with_repair` 自动修复
+4. **State 冗余**：从 19 字段简化到 13 字段
+5. **单提供商限制**：支持 Qwen/BigModel/DMXAPI 多提供商
+6. **API 速率限制**：添加 `RateLimiter` 类
+7. **协作模式切换**：新增 `--mode` 参数，支持 single/feedback/full 三种模式（合并原 solo/two-agent，因 MelodyAgent 仅加载 MIDI 无创意工作）
+8. **偏好稳定性**：Reflection 新增 PreferenceTracker，避免被单轮噪声覆盖
+9. **早停机制**：连续 2 轮无显著改进时自动停止迭代
+10. **双评分机制**：神经网络评分器 + 规则检查（和弦/节奏/音区/密度），降低单一评分器偏差
 
 ## 相关文档
 

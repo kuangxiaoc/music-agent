@@ -25,8 +25,8 @@ def melody_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
     excerpt = loader.load_excerpt(
         output_dir=state["output_dir"],
         bars=state.get("bars", 8),
-        melody_file=state.get("requested_melody_file", ""),
-        start_bar=state.get("requested_start_bar", -1),
+        melody_file=state.get("melody_source_file", ""),
+        start_bar=state.get("source_start_bar", -1),
     )
 
     print(f"[Melody Agent] 来源文件: {excerpt.source_file}")

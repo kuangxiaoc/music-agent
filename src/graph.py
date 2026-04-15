@@ -7,7 +7,8 @@ import json
 import os
 import re
 from datetime import datetime
-from typing import Literal
+from functools import partial
+from typing import Literal, Callable
 
 import pretty_midi
 from langgraph.graph import END, StateGraph
@@ -23,22 +24,40 @@ from src.state import MusicStudioState, create_initial_state
 from src.tools.memory_store import MemoryStore
 
 
-def should_continue(state: MusicStudioState) -> Literal["end", "continue"]:
+def should_continue(state: MusicStudioState, max_iterations: int, early_stop_threshold: int = 2) -> Literal["end", "continue"]:
     """
-    条件边：仅根据候选轮数决定是否继续
+    条件边：根据候选轮数和早停机制决定是否继续
+
+    Args:
+        state: 当前状态
+        max_iterations: 最大迭代轮数
+        early_stop_threshold: 连续无改进轮数阈值，达到则早停
     """
     iteration = state["iteration_count"]
-    max_iter = state.get("max_iterations", config.MAX_ITERATIONS)
+    stagnant_rounds = state.get("stagnant_rounds", 0)
 
-    if iteration >= max_iter:
+    # 早停机制：连续 N 轮无改进则停止
+    if stagnant_rounds >= early_stop_threshold and iteration > 0:
+        print(f"\n[Workflow] 连续 {stagnant_rounds} 轮无显著改进，触发早停")
+        return "end"
+
+    if iteration >= max_iterations:
         print(f"\n[Workflow] 已完成 {iteration} 轮候选比较，结束流程")
         return "end"
 
-    print(f"\n[Workflow] 进入下一轮伴奏候选生成 ({iteration + 1}/{max_iter})")
+    print(f"\n[Workflow] 进入下一轮伴奏候选生成 ({iteration + 1}/{max_iterations})")
     return "continue"
 
 
-def build_workflow() -> StateGraph:
+def build_workflow(max_iterations: int = None, mode: str = "full", early_stop_threshold: int = 2) -> StateGraph:
+    """
+    构建工作流，支持不同协作模式
+
+    Args:
+        max_iterations: 最大迭代轮数
+        mode: 协作模式 - "single"=单次生成, "feedback"=评分反馈, "full"=+反思学习
+        early_stop_threshold: 连续无改进轮数阈值
+    """
     workflow = StateGraph(MusicStudioState)
     workflow.add_node("Melody", melody_agent_node)
     workflow.add_node("Arranger", arranger_agent_node)
@@ -46,24 +65,40 @@ def build_workflow() -> StateGraph:
     workflow.add_node("Reflection", reflection_agent_node)
 
     workflow.set_entry_point("Melody")
-    workflow.add_edge("Melody", "Arranger")
-    workflow.add_edge("Arranger", "Critic")
 
-    if config.ENABLE_REFLECTION:
-        workflow.add_edge("Critic", "Reflection")
+    # 使用 partial 绑定参数
+    should_continue_bound = partial(
+        should_continue,
+        max_iterations=max_iterations or config.MAX_ITERATIONS,
+        early_stop_threshold=early_stop_threshold,
+    )
+
+    if mode == "single":
+        # Single：单次生成 + 评分（Melody → Arranger → Critic → END）
+        # 与 feedback 的区别是不迭代，只做一次评分
+        workflow.add_edge("Melody", "Arranger")
+        workflow.add_edge("Arranger", "Critic")
+        workflow.add_edge("Critic", END)
+    elif mode == "feedback":
+        # Feedback：评分反馈迭代（Melody → Arranger → Critic → 循环）
+        workflow.add_edge("Melody", "Arranger")
+        workflow.add_edge("Arranger", "Critic")
         workflow.add_conditional_edges(
-            "Reflection",
-            should_continue,
+            "Critic",
+            should_continue_bound,
             {
                 "end": END,
                 "continue": "Arranger",
             },
         )
-    else:
-        # 无反思模式：Critic 之后直接判断是否继续
+    else:  # mode == "full"
+        # Full：完整反思学习（Melody → Arranger → Critic → Reflection → 循环）
+        workflow.add_edge("Melody", "Arranger")
+        workflow.add_edge("Arranger", "Critic")
+        workflow.add_edge("Critic", "Reflection")
         workflow.add_conditional_edges(
-            "Critic",
-            should_continue,
+            "Reflection",
+            should_continue_bound,
             {
                 "end": END,
                 "continue": "Arranger",
@@ -73,8 +108,8 @@ def build_workflow() -> StateGraph:
     return workflow
 
 
-def compile_workflow():
-    return build_workflow().compile()
+def compile_workflow(max_iterations: int = None, mode: str = "full", early_stop_threshold: int = 2):
+    return build_workflow(max_iterations, mode, early_stop_threshold).compile()
 
 
 class MusicStudio:
@@ -84,9 +119,11 @@ class MusicStudio:
     默认流程固定旋律，逐轮生成伴奏候选并按评分排序。
     """
 
-    def __init__(self, max_iterations: int = None):
+    def __init__(self, max_iterations: int = None, mode: str = "full", early_stop_threshold: int = 2):
         self.max_iterations = max_iterations or config.MAX_ITERATIONS
-        self.app = compile_workflow()
+        self.mode = mode
+        self.early_stop_threshold = early_stop_threshold
+        self.app = compile_workflow(self.max_iterations, self.mode, self.early_stop_threshold)
 
     def compose(
         self,
@@ -108,6 +145,7 @@ class MusicStudio:
         print(f"小节数: {bars}")
         print(f"候选轮数: {self.max_iterations}")
         print(f"每轮候选数: {num_candidates}")
+        print(f"协作模式: {self.mode}")
         print(f"反思模式: {'启用' if config.ENABLE_REFLECTION else '禁用'}")
         print(f"知识库模式: {config.MEMORY_MODE}")
         print(f"策略模式: {'启用' if config.ENABLE_STRATEGY else '禁用'}")
@@ -116,30 +154,23 @@ class MusicStudio:
         desc = re.sub(r"[^\u4e00-\u9fa5a-zA-Z0-9]", "", prompt)[:10]
         output_dir = os.path.join(config.OUTPUT_DIR, f"{timestamp}_{desc or 'compose'}")
         os.makedirs(output_dir, exist_ok=True)
-        initial_skill_library = []
-        if config.MEMORY_MODE == "global":
-            initial_skill_library = MemoryStore().get_all()
 
         print(f"输出目录: {output_dir}")
-        print(f"初始知识库条数: {len(initial_skill_library)}")
         print("=" * 60)
 
         initial_state = create_initial_state(
             prompt=prompt,
             bars=bars,
-            max_iterations=self.max_iterations,
             output_dir=output_dir,
             melody_file=melody_file,
             start_bar=start_bar,
-            num_candidates=num_candidates,
-            skill_library=initial_skill_library,
         )
 
         result = self.app.invoke(initial_state)
-        final_candidate = result.get("global_best_result") or result.get("round_best_result") or {}
+        final_candidate = result.get("global_best_result") or {}
         final_acc_midi_path = final_candidate.get("midi_path", result["acc_midi_path"])
-        final_score = final_candidate.get("score", result["current_score"])
-        final_candidate_index = final_candidate.get("index", result["selected_candidate_index"])
+        final_score = final_candidate.get("score", float("-inf"))
+        final_candidate_index = final_candidate.get("index", -1)
         final_candidate_iteration = final_candidate.get("iteration")
 
         # 先生成合并 MIDI
@@ -221,7 +252,6 @@ class MusicStudio:
                 "bars": bars,
                 "final_score": final_score,
                 "iteration_count": result["iteration_count"],
-                "skill_library": result.get("skill_library", []),
                 "global_best_iteration": final_candidate_iteration,
                 "global_best_candidate_index": final_candidate_index,
             },

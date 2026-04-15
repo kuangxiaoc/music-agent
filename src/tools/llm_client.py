@@ -6,7 +6,9 @@ LLM 客户端封装
 import json
 import os
 import re
+import time
 from typing import Optional, List, Dict, Any
+from collections import deque
 
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -14,6 +16,48 @@ from langchain_core.messages import HumanMessage, SystemMessage
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 import config
+
+
+class RateLimiter:
+    """简单的速率限制器"""
+    
+    def __init__(self, max_calls: int, period: float = 60.0):
+        self.max_calls = max_calls
+        self.period = period
+        self.calls = deque()
+    
+    def wait_if_needed(self):
+        """如果需要，等待直到可以继续调用"""
+        now = time.time()
+        
+        # 移除过期的调用记录
+        while self.calls and now - self.calls[0] >= self.period:
+            self.calls.popleft()
+        
+        # 如果达到限制，等待
+        if len(self.calls) >= self.max_calls:
+            wait_time = self.period - (now - self.calls[0])
+            if wait_time > 0:
+                print(f"[Rate Limiter] 达到速率限制，等待 {wait_time:.1f} 秒...")
+                time.sleep(wait_time)
+        
+        # 记录本次调用
+        self.calls.append(time.time())
+
+
+# 全局速率限制器
+_rate_limiter = None
+
+
+def _get_rate_limiter() -> Optional[RateLimiter]:
+    """获取速率限制器"""
+    global _rate_limiter
+    if _rate_limiter is None:
+        if config.LLM_PROVIDER == "dmxapi":
+            _rate_limiter = RateLimiter(max_calls=config.DMXAPI_RATE_LIMIT, period=60.0)
+        elif config.LLM_PROVIDER == "bigmodel":
+            _rate_limiter = RateLimiter(max_calls=config.BIGMODEL_RATE_LIMIT, period=60.0)
+    return _rate_limiter
 
 
 class LLMClient:
@@ -75,6 +119,11 @@ class LLMClient:
                 # assistant 消息在 LangChain 中需要 AIMessage，这里简化处理
         
         messages.append(HumanMessage(content=prompt))
+        
+        # 速率限制检查
+        limiter = _get_rate_limiter()
+        if limiter:
+            limiter.wait_if_needed()
         
         response = self.client.invoke(messages)
         return response.content
@@ -219,87 +268,41 @@ EMPTY
     def generate_accompaniment(
         self,
         melody_dsl: str,
-        feedback: Optional[str] = None,
-        skills: Optional[List[str]] = None,
+        scorer_preferences: Optional[str] = None,
         bars: int = 8,
-        existing_accompaniment: Optional[str] = None,
-        candidate_index: Optional[int] = None,
-        candidate_strategy: Optional[str] = None,
-        improvement_plan: Optional[Dict[str, Any]] = None,
     ) -> str:
         """
         生成伴奏 DSL 文本
-        
+
         Args:
             melody_dsl: 旋律的 DSL 文本
-            feedback: 上一轮的反馈报告（如有）
-            skills: 编曲经验库
+            scorer_preferences: 从评分差异中学到的评分器偏好
             bars: 小节数
-            existing_accompaniment: 上一轮最佳伴奏
-            candidate_index: 当前候选索引，用于增强多样性
-        
+
         Returns:
             DSL 格式的伴奏文本
         """
         system_prompt = f"""你是一位专业的编曲家。请根据给定的旋律创作伴奏。
 
-输出格式要求：使用小节文本格式，精确输出 {bars} 个小节。
-
-格式规则：
-- 每个小节以 "BAR N" 开始（N 为 1 到 {bars}）
-- 小节内的位置用 "P0" 到 "P15" 表示（16分音符网格）
-- 音符格式为 "音名/时值"，如 "C3/8" 表示 C3 音高，8 个 16 分音符时值
+输出格式：
+- 严格输出 {bars} 个小节，格式 "BAR N"（N 从 1 到 {bars}）
+- 小节内位置用 "P0" ~ "P15"（16分音符网格）
+- 音符格式 "音名/时值"，如 "C3/8" 表示 C3 音高，8个16分音符时值
 - 同一位置多个音符构成和弦，如 "P0: C3/8 E3/8 G3/8"
 - 空小节写 "EMPTY"
 
-请确保：
-1. 严格输出 {bars} 个小节，按顺序从 BAR 1 到 BAR {bars}
-2. 伴奏要与旋律和谐，注意和声进行
-3. 节奏要配合旋律，避免冲突
-4. 音高范围：C2 到 C6（伴奏应低于旋律）
-5. 时值范围：1 到 16
-6. 音符不能跨小节
-7. 不要输出 Markdown 代码 fences
-8. 如果提供了当前最优伴奏与改进计划，请优先保留已被评分证明有效的结构"""
+约束：
+1. 音高范围 C2 ~ C6
+2. 时值 1 ~ 16
+3. 音符不跨小节
+4. 不要输出 Markdown 代码 fences"""
 
         user_prompt = f"旋律：\n{melody_dsl}\n\n"
         user_prompt += f"请为这段 {bars} 小节的旋律创作伴奏。"
 
-        if existing_accompaniment:
-            user_prompt += (
-                "\n\n当前历史最优伴奏（请以它为基础微调，优先保留已被评分证明有效的节奏骨架、"
-                f"音区关系和与旋律的呼应位置）：\n{existing_accompaniment}"
-            )
-        
-        if skills:
-            user_prompt += f"\n\n参考经验：\n" + "\n".join(f"- {s}" for s in skills)
-        
-        plan_text = self._format_improvement_plan(improvement_plan)
-        if plan_text:
-            user_prompt += f"\n\n结构化改进计划：\n{plan_text}"
+        if scorer_preferences:
+            user_prompt += f"\n\n评分器偏好（从上一轮学习）：{scorer_preferences}"
 
-        if feedback:
-            user_prompt += f"\n\n上一轮反馈（请针对改进）：\n{feedback}"
-
-        if candidate_index is not None and candidate_strategy:
-            user_prompt += f"\n\n这是本轮第 {candidate_index + 1} 个候选，策略为：{candidate_strategy}。"
-
-        strategy_instructions = {
-            "conservative": (
-                "尽量保留当前历史最优伴奏的整体结构，只在少数明显问题位置做局部修正。"
-                "不要为了制造差异而推翻已经高分的设计。"
-            ),
-            "balanced": (
-                "保留当前历史最优伴奏的核心方向，同时对和声连接、节奏呼应和局部音区做中等幅度优化。"
-            ),
-            "exploratory": (
-                "可以做更大胆的重写，但仍需保留当前历史最优伴奏中已经验证有效的主干关系，"
-                "不要完全脱离它。"
-            ),
-        }
-        if candidate_strategy in strategy_instructions:
-            user_prompt += f"\n{strategy_instructions[candidate_strategy]}"
-        
         return self.chat(user_prompt, system_prompt=system_prompt)
     
     def reflect_and_summarize(self, feedback: str, skills: Optional[List[str]] = None) -> str:
@@ -393,87 +396,51 @@ both
         self,
         melody_dsl: str,
         candidate_results: List[Dict[str, Any]],
-        existing_skills: Optional[List[str]] = None,
-        global_best_result: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
-        分析多个伴奏候选的评分差异，总结经验并给出改进建议
-        
+        分析多个伴奏候选的评分差异，提取评分器偏好
+
         Args:
             melody_dsl: 旋律 DSL 文本
             candidate_results: 候选结果列表，每个包含 {"index", "tokens", "score"}
-            existing_skills: 已有的经验列表
-        
+
         Returns:
             {
-                "skill": "总结的经验",
-                "suggestion": "给下一轮的文字建议",
-                "plan": {
-                    "preserve": [...],
-                    "adjust": [...],
-                    "avoid": [...],
-                    "evidence": [...]
-                }
+                "scorer_preferences": "评分器倾向于给XX特征的伴奏打高分",
+                "contrast_insight": "高分与低分候选的关键差异",
             }
         """
-        system_prompt = """你是一位资深音乐制作人和实验分析员。请根据旋律、候选伴奏和评分结果，提炼真正能帮助下一轮提高分数的改写计划。
+        system_prompt = """你是一位资深音乐制作人。请分析候选伴奏的评分差异，提取评分器的偏好规律。
 
-你的目标不是输出泛泛的音乐理论，而是回答：
-1. 当前最高分样本到底哪些地方值得保留。
-2. 与低分样本相比，哪些具体差异更可能影响评分。
-3. 下一轮应怎样在保留高分特征的前提下继续优化。
+你的目标是回答：
+1. 评分器（PairMatchScorer）给高分伴奏赋予了哪些特征？
+2. 与低分伴奏相比，哪些差异最可能影响评分？
+3. 这些偏好规律如何指导下一次生成？
 
 请严格输出 JSON 对象，不要输出任何额外文字，格式如下：
 {
-  "skill": "一句泛化的、可跨歌曲复用的编曲经验，不包含任何具体 MIDI 音高值或小节号",
-  "preserve": ["下一轮必须保留的要点1", "要点2"],
-  "adjust": ["下一轮优先调整的点1", "点2"],
-  "avoid": ["下一轮要避免的错误1", "错误2"],
-  "evidence": ["基于分数差异的证据1", "证据2"],
-  "suggestion": "2到4句的具体改写建议，可以包含具体音高/小节信息（这是给当前轮次使用的局部建议）"
+  "scorer_preferences": "评分器倾向于给XX特征的伴奏打高分（如：低音区、节奏稀疏、与旋律形成对比等）",
+  "contrast_insight": "高分候选与低分候选的关键差异是XX（具体描述差异特征）"
 }
 
-关于 skill 字段的严格要求：
-- 必须是泛化规律，不包含具体音高数值
-- 不包含具体小节号
-- 必须是跨歌曲可复用的经验，而非本次运行的局部观察
-- 长度控制在 50 字以内
-- 正确示例："伴奏音区应整体低于旋律，避免在旋律活跃段落与之竞争音域"
-- 错误示例："第5小节伴奏应降到 C3 以下"（含具体小节号和音高值）
-
 要求：
-- 如果历史最优样本比分当前轮所有候选都高，优先解释为什么应继续沿用历史最优样本。
-- `preserve` / `adjust` / `avoid` / `evidence` 至少各写 1 条。
-- 不要写空字符串，不要只写"注意和声""注意音区"这种泛化表述。"""
+- 不要泛泛而谈"注意和声""注意音区"，要具体描述评分器实际偏好的特征
+- 基于给定的评分差异和伴奏内容进行分析
+- 优先关注评分差异最大的候选对（最高分 vs 最低分）"""
 
-        # 构建候选信息
+        # 构建候选信息（按分数排序）
+        sorted_candidates = sorted(candidate_results, key=lambda x: x["score"], reverse=True)
         candidates_info = []
-        for c in sorted(candidate_results, key=lambda x: x["score"], reverse=True):
+        for c in sorted_candidates:
             candidates_info.append(
                 f"候选 {c['index']} | 分数: {c['score']:.4f}\n"
-                f"problem_bars: {c.get('problem_bars', [])}\n"
-                f"prefix_delta_wrong: {[round(value, 4) for value in c.get('prefix_delta_wrong', [])[:8]]}\n"
-                f"伴奏:\n{c['tokens'][:600]}"
+                f"伴奏:\n{c['tokens'][:400]}"
             )
-        
-        user_prompt = f"【旋律】\n{melody_dsl[:1000]}\n\n"
-        user_prompt += "【候选伴奏及评分】\n" + "\n\n".join(candidates_info) + "\n\n"
 
-        if global_best_result:
-            user_prompt += (
-                "【历史最优伴奏】\n"
-                f"分数: {global_best_result.get('score', 0.0):.4f}\n"
-                f"来自第 {global_best_result.get('iteration', 0) + 1} 轮候选 {global_best_result.get('index', -1)}\n"
-                f"problem_bars: {global_best_result.get('problem_bars', [])}\n"
-                f"prefix_delta_wrong: {[round(value, 4) for value in global_best_result.get('prefix_delta_wrong', [])[:8]]}\n"
-                f"伴奏:\n{str(global_best_result.get('tokens', ''))[:600]}\n\n"
-            )
-        
-        if existing_skills:
-            user_prompt += "【已有经验】\n" + "\n".join(f"- {s}" for s in existing_skills[-5:]) + "\n\n"
-        
-        user_prompt += "请分析评分差异，输出 JSON："
-        
+        user_prompt = f"【旋律】\n{melody_dsl[:600]}\n\n"
+        user_prompt += "【候选伴奏及评分】\n" + "\n---\n".join(candidates_info) + "\n\n"
+        user_prompt += "请分析评分差异，输出评分器偏好 JSON："
+
         response = self.chat(user_prompt, system_prompt=system_prompt)
 
         try:
@@ -481,34 +448,22 @@ both
         except (ValueError, json.JSONDecodeError):
             parsed = {}
 
-        skill = str(parsed.get("skill", "")).strip()
-        preserve = self._string_list(parsed.get("preserve"))
-        adjust = self._string_list(parsed.get("adjust"))
-        avoid = self._string_list(parsed.get("avoid"))
-        evidence = self._string_list(parsed.get("evidence"))
-        suggestion = str(parsed.get("suggestion", "")).strip()
+        scorer_preferences = str(parsed.get("scorer_preferences", "")).strip()
+        contrast_insight = str(parsed.get("contrast_insight", "")).strip()
 
-        if not suggestion:
-            suggestion_parts: List[str] = []
-            if preserve:
-                suggestion_parts.append("保留：" + "；".join(preserve[:2]))
-            if adjust:
-                suggestion_parts.append("调整：" + "；".join(adjust[:2]))
-            if avoid:
-                suggestion_parts.append("避免：" + "；".join(avoid[:2]))
-            suggestion = "。".join(suggestion_parts)
+        # 默认值
+        if not scorer_preferences:
+            best = sorted_candidates[0] if sorted_candidates else None
+            worst = sorted_candidates[-1] if sorted_candidates else None
+            if best and worst:
+                scorer_preferences = f"评分器给候选{best['index']}（{best['score']:.4f}）打高分，给候选{worst['index']}（{worst['score']:.4f}）打低分。"
+            else:
+                scorer_preferences = "请自由探索不同的伴奏风格。"
 
-        if not skill:
-            best_score = max((c.get("score", float("-inf")) for c in candidate_results), default=float("-inf"))
-            skill = f"优先保留评分 {best_score:.4f} 候选中已验证有效的音区与节奏关系，再做局部修正。"
+        if not contrast_insight:
+            contrast_insight = "高分与低分伴奏在和声密度、音区分布或节奏复杂度上可能存在差异。"
 
         return {
-            "skill": skill,
-            "suggestion": suggestion,
-            "plan": {
-                "preserve": preserve,
-                "adjust": adjust,
-                "avoid": avoid,
-                "evidence": evidence,
-            },
+            "scorer_preferences": scorer_preferences,
+            "contrast_insight": contrast_insight,
         }

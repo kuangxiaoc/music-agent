@@ -74,6 +74,13 @@ def main():
         default=False,
         help="禁用多策略生成（所有候选使用相同 prompt）",
     )
+    parser.add_argument(
+        "--mode",
+        type=str,
+        choices=["single", "feedback", "full"],
+        default="full",
+        help="协作模式: single=单次生成(无反馈), feedback=评分反馈迭代, full=+Reflection反思学习",
+    )
 
     args = parser.parse_args()
 
@@ -83,10 +90,13 @@ def main():
     config.MEMORY_MODE = args.memory_mode
     if args.no_strategy:
         config.ENABLE_STRATEGY = False
+    config.DEFAULT_NUM_CANDIDATES = args.num_candidates
+    config.COLLABORATION_MODE = args.mode
 
     # 创建工作室
     studio = MusicStudio(
         max_iterations=args.max_iterations,
+        mode=args.mode,
     )
     
     # 执行创作
