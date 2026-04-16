@@ -279,7 +279,8 @@ class MusicStudio:
         print("=" * 60)
         print(f"旋律来源: {result['melody_source_file']}")
         print(f"起始小节: {result['source_start_bar']}")
-        print(f"最终分数: {final_score:.4f}")
+        print(f"最终分数 (原始NN): {final_nn_score:.4f}")
+        print(f"归一化分数 (参考): {final_normalized_score:.1f}")
         print(f"候选轮数: {result['iteration_count']}")
         print(f"最终候选索引: {final_candidate_index}")
         if final_candidate_iteration is not None:

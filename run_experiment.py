@@ -104,7 +104,8 @@ def run_single_experiment(
             "status": "success",
             "song_id": song_id,
             "mode": mode,
-            "final_score": global_best.get("score", float("-inf")),
+            "final_score": global_best.get("nn_score", float("-inf")),  # 使用原始 NN 分数
+            "final_normalized_score": global_best.get("score", float("-inf")),  # 归一化分数（参考）
             "iteration_count": result.get("iteration_count", 0),
             "global_best_candidate_index": global_best.get("index", -1),
             "output_dir": result.get("output_dir", ""),
