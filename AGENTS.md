@@ -77,24 +77,28 @@ Reflection 输出：
 .
 ├── config.py              # 全局配置（LLM 多提供商、评分器、MIDI、实验模式参数）
 ├── main.py                # CLI 入口，参数解析
+├── run_experiment.py      # 批量实验脚本（自动选曲、遍历模式、统计）
+├── analyze_results.py     # 结果分析脚本（分数对比图、报告）
 ├── requirements.txt       # Python 依赖
 │
 ├── src/
-│   ├── graph.py           # LangGraph 工作流定义 + 结果导出
+│   ├── graph.py           # LangGraph 工作流定义 + 结果导出（支持 single/feedback/full 模式）
 │   ├── state.py           # 状态类型定义 (MusicStudioState，13 个字段)
 │   │
 │   ├── nodes/             # 智能体节点
 │   │   ├── melody_agent.py     # 加载/截取旋律片段
 │   │   ├── arranger_agent.py   # 调用 LLM 生成伴奏候选（带偏好指导）
-│   │   ├── critic_agent.py     # 评分 + 排序 + 保留全局最佳
-│   │   └── reflection_agent.py # 分析差异 + 学习偏好
+│   │   ├── critic_agent.py     # 评分（NN+规则检查）+ 排序 + 保留全局最佳
+│   │   └── reflection_agent.py # 分析差异 + 偏好学习（带稳定性机制）
 │   │
 │   └── tools/             # 工具模块
 │       ├── llm_client.py       # LLM 封装（多提供商 + 速率限制）
 │       ├── dsl_converter.py    # DSL ↔ MIDI 转换（含自动修复）
 │       ├── scorer_wrapper.py   # 评分器封装
-│       ├── melody_loader.py    # 旋律文件加载
-│       └── memory_store.py     # 知识库持久化（当前未使用）
+│       ├── rule_checker.py     # 规则检查（和弦/节奏/音区/密度）
+│       ├── preference_tracker.py # 偏好稳定性跟踪（冲突检测/融合/置信度）
+│       ├── memory_store.py     # 知识库持久化（当前未使用）
+│       └── reflection_strategy.py # 反馈衰减策略（当前未使用）
 │
 ├── student_match_scorer/  # 独立评分器子模块
 │   ├── mel_acc_student/   # 评分模型代码
@@ -173,7 +177,30 @@ python run_experiment.py --num-songs 5 --modes full feedback single
 python analyze_results.py experiment_results/exp_YYYYMMDD_HHMMSS
 ```
 
+**实验脚本功能**：
+- 自动从 POP909 子集随机选择 N 首旋律
+- 遍历指定协作模式（single / feedback / full）
+- 自动运行实验并记录结果
+- 生成统计摘要（成功率、平均分、最高/最低分）
+
+**分析脚本功能**：
+- 生成分数对比图（箱线图）
+- 生成成功率对比图（柱状图）
+- 生成文本报告（含模式对比表格、错误分析）
+
 ## 核心概念
+
+### 协作模式对比
+
+| 模式 | 工作流 | 迭代 | 核心差异 | 适用场景 |
+|------|--------|------|----------|----------|
+| `single` | Melody → Arranger → Critic → END | ❌ | 单次生成 + 评分，无迭代 | Baseline 对比 |
+| `feedback` | Melody → Arranger → Critic → 循环 | ✅ | 评分反馈迭代，LLM 根据分数调整 | 验证评分改进 |
+| `full` | Melody → Arranger → Critic → Reflection → 循环 | ✅ | + 反思学习，总结经验、沉淀规律 | 默认研究模式 |
+
+**关键区别**：
+- `single` vs `feedback`: 验证"评分反馈迭代"是否比"单次生成"更好
+- `feedback` vs `full`: 验证"反思学习"是否能让 LLM 提炼出音乐规律
 
 ### DSL 文本格式
 
@@ -204,10 +231,32 @@ P8: E2/8 B2/8
 
 ### 评分机制
 
+系统使用**双评分机制**（神经网络 + 规则检查）：
+
+#### 1. 神经网络评分器（80% 权重）
+
 评分器 (`student_match_scorer`) 输出：
 - `aggregated_score`: 总分，用于候选排序
 
 **重要**: 分数主要用于候选间**相对比较**，不作为绝对评级标准。
+
+#### 2. 规则检查（20% 权重）
+
+基于音乐理论规则的静态分析，补充神经网络评分器：
+
+| 检查项 | 权重 | 原理 | 满分条件 |
+|--------|------|------|----------|
+| **和弦一致性** | 35% | 检测不和谐音程（小二度/大七度） | 所有多音位置构成合理和弦 |
+| **节奏合理性** | 30% | 检查密度（理想 4-8 音符/小节） | 密度适中，无连续空小节 |
+| **音区分布** | 20% | 检查音符在 C2-C6 范围内 | 无超出范围音符 |
+| **密度平衡** | 15% | 检查各小节间密度方差 | 方差 < 2，无突兀跳跃 |
+
+**综合分数计算**：
+```
+综合分数 = NN分数 × 0.8 + (规则分数 / 100) × 0.2
+```
+
+规则检查的作用：防止神经网络评分器因 bias 给出音乐理论上明显错误的伴奏高分。
 
 ### 评分器架构
 
@@ -217,9 +266,35 @@ P8: E2/8 B2/8
 - 验证指标：acc@1=61.8%, MRR=0.703
 - 本质是旋律-伴奏**配对检索模型**，不是音乐质量评估模型
 
-### 工作流状态 (MusicStudioState)
+### 偏好稳定性机制
 
-简化后的 13 个核心字段：
+Reflection Agent 使用 `PreferenceTracker` 维护历史偏好，避免被单轮噪声覆盖：
+
+**功能**：
+1. **冲突检测**：比较新旧偏好的关键词重叠度（Jaccard 相似度 < 0.3 视为冲突）
+2. **偏好融合**：冲突时融合新旧偏好，而非简单覆盖
+3. **置信度评估**：根据分数差距评估偏好可信度（差距越大，置信度越高）
+
+**语义映射**：将相似概念映射到共同词汇，减少误判冲突：
+```
+"低频" / "低音" / "超低音" → "低频"
+"稀疏" / "留白" / "空隙" / "呼吸" → "稀疏"
+"和声" / "和弦" → "和声"
+```
+
+**示例**：
+```
+第 1 轮偏好: "和声功能性、节奏织体一致、休止小节低频支撑" (置信度 11%)
+第 2 轮偏好: "超低音区根基 + 中高音区和声稀疏 + 历史偏好融合" (置信度 93%)
+```
+
+### 早停机制
+
+当连续 2 轮无显著改进时，自动停止迭代，避免过拟合评分器。
+
+**触发条件**：`stagnant_rounds >= 2`
+
+### 工作流状态 (MusicStudioState)
 
 ```python
 class MusicStudioState(TypedDict):

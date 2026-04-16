@@ -4,7 +4,7 @@
 
 # ============ LLM 配置 ============
 # API 提供商选择: "qwen", "dmxapi", "bigmodel"
-LLM_PROVIDER = "kimi-k2.5"
+LLM_PROVIDER = "qwen"
 
 # 通义千问配置（备用）
 QWEN_MODEL = "qwen3.5-122b-a10b"
@@ -68,5 +68,5 @@ ENABLE_REFLECTION = True  # 是否启用反思节点
 ENABLE_STRATEGY = True  # 是否启用多策略生成
 
 # ============ 协作模式配置 ============
-# 协作模式: "single"=单次生成(无反馈), "feedback"=评分反馈迭代, "full"=+Reflection反思学习
+# 协作模式: "solo"=单Agent, "two-agent"=Melody+Arranger, "three-agent"=+Critic, "full"=+Reflection
 COLLABORATION_MODE = "full"

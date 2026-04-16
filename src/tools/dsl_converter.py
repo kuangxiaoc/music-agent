@@ -564,7 +564,8 @@ class DSLConverter:
         output_path: str,
         tempo: Optional[float] = None,
         program: int = 0,  # 钢琴
-    ) -> str:
+        return_repaired_dsl: bool = False,
+    ) -> Union[str, Tuple[str, str]]:
         """
         DSL → MIDI 文件
         
@@ -573,13 +574,19 @@ class DSLConverter:
             output_path: 输出路径
             tempo: BPM（默认使用 self.default_tempo）
             program: MIDI program 编号
+            return_repaired_dsl: 是否返回修复后的 DSL
         
         Returns:
-            输出路径
+            默认返回输出路径
+            如果 return_repaired_dsl=True，返回 (输出路径, 修复后的 DSL)
         """
         events, repairs = self.parse_dsl_with_repair(dsl_text)
         if repairs:
             print(f"[DSL Converter] 自动修复 {len(repairs)} 处格式问题")
+        
+        # 生成修复后的 DSL（用于规则检查）
+        repaired_dsl = self.generate_dsl(events) if return_repaired_dsl else None
+        
         tempo = tempo or self.default_tempo
         
         # 创建 MIDI
@@ -611,6 +618,8 @@ class DSLConverter:
         pm.instruments.append(instrument)
         pm.write(output_path)
         
+        if return_repaired_dsl:
+            return output_path, repaired_dsl
         return output_path
     
     def midi_to_dsl(

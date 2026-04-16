@@ -5,3 +5,5 @@ melody_example
 __pycache__
 out
 history
+experiment_results
+logs

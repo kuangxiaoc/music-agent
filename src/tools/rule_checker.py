@@ -66,6 +66,7 @@ def check_chord_consistency(dsl_text: str) -> Dict:
     检查项：
     - 每个位置的音符是否构成合理和弦
     - 是否存在不和谐音程（如小二度、大七度）
+    - 检查所有音程对，不只是相邻音程
 
     Args:
         dsl_text: DSL 格式的伴奏文本
@@ -115,18 +116,32 @@ def check_chord_consistency(dsl_text: str) -> Dict:
 
             # 检查和弦质量
             pitches_sorted = sorted(pitches)
-            intervals = [pitches_sorted[i+1] - pitches_sorted[i] for i in range(len(pitches_sorted)-1)]
+            
+            # 检查所有音程对（不只是相邻音程）
+            # 这样可以检测大七和弦等（根音到七音是大七度）
+            all_intervals = []
+            for i in range(len(pitches_sorted)):
+                for j in range(i + 1, len(pitches_sorted)):
+                    all_intervals.append(pitches_sorted[j] - pitches_sorted[i])
 
-            # 检测不和谐音程
-            dissonant_intervals = [1, 11]  # 小二度、大七度
-            has_dissonance = any(iv in dissonant_intervals for iv in intervals)
+            # 检测不和谐音程：小二度(1)、大七度(11)、小七度(10)在某些情况下
+            # 注意：大七度(11)在爵士中是可接受的，这里降低惩罚
+            dissonant_intervals = [1]  # 小二度
+            mildly_dissonant = [10, 11]  # 小七度、大七度（轻微不和谐）
+            
+            has_strong_dissonance = any(iv in dissonant_intervals for iv in all_intervals)
+            has_mild_dissonance = any(iv in mildly_dissonant for iv in all_intervals)
 
-            if has_dissonance:
-                issues.append(f"BAR {current_bar} {position}: 检测到不和谐音程 {intervals}")
-            else:
+            if has_strong_dissonance:
+                issues.append(f"BAR {current_bar} {position}: 检测到不和谐音程（小二度）")
+            elif has_mild_dissonance:
+                # 轻微不和谐，不扣分，只记录
+                pass
+            
+            if not has_strong_dissonance:
                 valid_chord_positions += 1
 
-            # 尝试识别和弦类型
+            # 尝试识别和弦类型（从最低音作为根音）
             if len(pitches_sorted) >= 3:
                 root = pitches_sorted[0]
                 intervals_from_root = [p - root for p in pitches_sorted]
@@ -137,7 +152,7 @@ def check_chord_consistency(dsl_text: str) -> Dict:
 
     # 计算分数
     if total_positions == 0:
-        score = 100  # 没有和弦，不算错
+        score = 100  # 没有和弦位置，给满分（分解和弦等）
     else:
         score = (valid_chord_positions / total_positions) * 100
 

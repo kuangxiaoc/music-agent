@@ -73,13 +73,15 @@ def arranger_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
             bars=bars,
         )
         midi_path = os.path.join(output_dir, f"candidate_r{iteration_count}_c{candidate_index}.mid")
-        converter.dsl_to_midi(acc_dsl, midi_path, tempo=melody_tempo)
+        # 获取修复后的 DSL（用于规则检查）
+        _, repaired_dsl = converter.dsl_to_midi(acc_dsl, midi_path, tempo=melody_tempo, return_repaired_dsl=True)
         print(f"[Arranger Agent] 候选 {candidate_index} (temp={temp:.1f}) 已保存: {midi_path}")
 
         candidates.append(
             {
                 "index": candidate_index,
-                "tokens": acc_dsl,  # 保留 tokens 键名，内容为 DSL
+                "tokens": acc_dsl,  # 原始 DSL（用于 history 记录）
+                "repaired_tokens": repaired_dsl,  # 修复后的 DSL（用于规则检查）
                 "midi_path": midi_path,
             }
         )
