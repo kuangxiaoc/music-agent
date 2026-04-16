@@ -79,23 +79,31 @@ def reflection_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
     raw_preferences = analysis.get("scorer_preferences", "")
     contrast_insight = analysis.get("contrast_insight", "")
 
-    # 计算分数差距（用于置信度评估）
-    scores = [c.get("score", 0) for c in candidate_results]
-    score_gap = max(scores) - min(scores) if scores else 0
+    # === 关键修复：使用原始 NN 分数计算差距，而非归一化分数 ===
+    # 归一化分数的差距会被放大（可能 0-100），导致置信度虚高
+    # 原始 NN 分数的差距通常在 -10 到 +2 范围内，更能反映真实差异
+    
+    # 获取原始 NN 分数
+    nn_scores = [c.get("nn_score", 0) for c in candidate_results]
+    # 归一化分数（仅用于历史记录）
+    normalized_scores = [c.get("score", 0) for c in candidate_results]
+    
+    # 使用原始 NN 分数差距计算置信度
+    nn_score_gap = max(nn_scores) - min(nn_scores) if nn_scores else 0
 
     # 稳定偏好（融合历史偏好，检测冲突）
     if raw_preferences:
         scorer_preferences = stabilize_preference(
             current_preference=raw_preferences,
-            current_score=max(scores) if scores else 0,
+            current_score=max(nn_scores) if nn_scores else 0,  # 使用原始 NN 分数
             history=tracker.history,
-            score_gap=score_gap,
+            score_gap=nn_score_gap,  # 使用原始 NN 分数差距
         )
 
-        # 添加到跟踪器
+        # 添加到跟踪器（使用原始 NN 分数）
         tracker.add_preference(
             preference=scorer_preferences,
-            score=max(scores) if scores else 0,
+            score=max(nn_scores) if nn_scores else 0,
             iteration=iteration_count,
         )
     else:
@@ -104,27 +112,26 @@ def reflection_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
     # 打印分析结果
     if scorer_preferences:
         print(f"[Reflection Agent] 评分器偏好: {scorer_preferences[:100]}...")
-        confidence = tracker.get_confidence(raw_preferences, score_gap)
+        confidence = tracker.get_confidence(raw_preferences, nn_score_gap)  # 使用原始 NN 分数差距
         print(f"[Reflection Agent] 偏好置信度: {confidence:.0%}")
     if contrast_insight:
         print(f"[Reflection Agent] 差异洞察: {contrast_insight[:100]}...")
 
-    # 构建历史记录
-    top_score = max(scores) if scores else 0
-    bottom_score = min(scores) if scores else 0
-
+    # 构建历史记录（同时保存原始 NN 分数和归一化分数）
     history_entry = {
         "iteration": iteration_count,
         "stage": "reflection",
         "input": {
-            "top_score": top_score,
-            "bottom_score": bottom_score,
-            "score_gap": score_gap,
+            "top_score": max(normalized_scores) if normalized_scores else 0,  # 归一化分数（历史兼容）
+            "bottom_score": min(normalized_scores) if normalized_scores else 0,
+            "score_gap": nn_score_gap,  # 原始 NN 分数差距
+            "top_nn_score": max(nn_scores) if nn_scores else 0,  # 原始 NN 分数
+            "bottom_nn_score": min(nn_scores) if nn_scores else 0,
         },
         "output": {
             "scorer_preferences": scorer_preferences[:200] if scorer_preferences else "",
             "contrast_insight": contrast_insight[:200] if contrast_insight else "",
-            "preference_confidence": tracker.get_confidence(raw_preferences, score_gap),
+            "preference_confidence": tracker.get_confidence(raw_preferences, nn_score_gap),
         },
     }
 

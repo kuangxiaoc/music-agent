@@ -169,7 +169,12 @@ class MusicStudio:
         result = self.app.invoke(initial_state)
         final_candidate = result.get("global_best_result") or {}
         final_acc_midi_path = final_candidate.get("midi_path", result["acc_midi_path"])
-        final_score = final_candidate.get("score", float("-inf"))
+        
+        # === 关键修复：使用原始 NN 分数作为最终分数 ===
+        # 不使用归一化分数（不可跨轮比较），改用原始 NN 分数
+        final_nn_score = final_candidate.get("nn_score", float("-inf"))
+        final_normalized_score = final_candidate.get("score", float("-inf"))  # 保留归一化分数作为参考
+        
         final_candidate_index = final_candidate.get("index", -1)
         final_candidate_iteration = final_candidate.get("iteration")
 
@@ -250,7 +255,8 @@ class MusicStudio:
             "summary": {
                 "prompt": prompt,
                 "bars": bars,
-                "final_score": final_score,
+                "final_score": final_nn_score,  # 使用原始 NN 分数（可跨轮比较）
+                "final_normalized_score": final_normalized_score,  # 归一化分数（仅供参考）
                 "iteration_count": result["iteration_count"],
                 "global_best_iteration": final_candidate_iteration,
                 "global_best_candidate_index": final_candidate_index,

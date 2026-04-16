@@ -133,25 +133,35 @@ def critic_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
     scored_candidates.sort(key=lambda item: item["score"], reverse=True)
     best_candidate = scored_candidates[0]
     selected_candidate_index = best_candidate["index"]
-    round_best_result = {
+    
+    # === 关键修复：跨轮比较使用原始 NN 分数 ===
+    # 同轮归一化分数只用于同轮排序，不用于跨轮比较
+    # 这样可以确保 global_best 和 stagnant_rounds 基于绝对质量而非相对排名
+    
+    # 当前轮最优候选的原始 NN 分数
+    current_nn_score = best_candidate["nn_score"]
+    
+    # 获取上一轮全局最优的原始 NN 分数
+    previous_global_best = state.get("global_best_result", {})
+    previous_nn_score = previous_global_best.get("nn_score", float("-inf"))
+    
+    # 使用原始 NN 分数进行跨轮比较（更公平）
+    is_new_global_best = current_nn_score > previous_nn_score
+    global_best_result = {
         **best_candidate,
         "iteration": iteration_count,
-    }
-    previous_global_best = state.get("global_best_result", {})
-    previous_global_score = previous_global_best.get("score", float("-inf"))
-    is_new_global_best = best_candidate["score"] > previous_global_score
-    global_best_result = round_best_result if is_new_global_best else previous_global_best
+    } if is_new_global_best else previous_global_best
 
     print("[Critic Agent] 当前轮排序:")
     for rank, candidate in enumerate(scored_candidates, start=1):
         print(f"  {rank}. 候选 {candidate['index']} -> {candidate['score']:.1f} (NN={candidate['nn_normalized']:.1f}, 规则={candidate['rule_normalized']:.1f})")
     if is_new_global_best:
-        print(f"[Critic Agent] 历史最优已更新 -> 候选 {best_candidate['index']} ({best_candidate['score']:.4f})")
+        print(f"[Critic Agent] 历史最优已更新 -> 候选 {best_candidate['index']} (原始NN={current_nn_score:.4f})")
     else:
         print(
             "[Critic Agent] 当前轮未超过历史最优，继续保留 "
             f"第 {previous_global_best.get('iteration', 0) + 1} 轮候选 {previous_global_best.get('index', -1)} "
-            f"({previous_global_best.get('score', float('-inf')):.4f})"
+            f"(原始NN={previous_nn_score:.4f})"
         )
 
     # 构建简化的 history_entry
@@ -169,8 +179,9 @@ def critic_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
             ],
             "selected_index": selected_candidate_index,
             "selected_score": best_candidate["score"],
+            "selected_nn_score": current_nn_score,  # 原始 NN 分数（用于跨轮比较）
             "global_best_index": global_best_result.get("index", -1),
-            "global_best_score": global_best_result.get("score", float("-inf")),
+            "global_best_nn_score": global_best_result.get("nn_score", float("-inf")),  # 原始 NN 分数
             "global_best_iteration": global_best_result.get("iteration"),
             "is_new_global_best": is_new_global_best,
         },
@@ -178,10 +189,10 @@ def critic_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
 
     best_result = global_best_result
 
-    # 更新连续无改善轮数
+    # 更新连续无改善轮数（使用原始 NN 分数）
     new_stagnant = update_stagnant_count(
-        current_best_score=best_result["score"],
-        previous_best_score=previous_global_score,
+        current_best_score=current_nn_score,
+        previous_best_score=previous_nn_score,
         current_stagnant=state.get("stagnant_rounds", 0),
     )
 
