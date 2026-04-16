@@ -167,13 +167,14 @@ def check_chord_consistency(dsl_text: str) -> Dict:
 
 def check_rhythm_reasonable(dsl_text: str) -> Dict:
     """
-    检查节奏合理性
+    检查节奏合理性（收缩为硬约束）
 
     检查项：
-    - 节奏密度（音符数量/小节）
-    - 节奏变化是否过于频繁或稀疏
-    - 是否存在过多连续空小节
-
+    - 是否存在过多连续空小节（硬约束）
+    
+    移除的检查（风格偏好，不是错误）：
+    - 节奏密度过低/过高（稀疏伴奏和密集伴奏都是合理的）
+    
     Args:
         dsl_text: DSL 格式的伴奏文本
 
@@ -217,31 +218,15 @@ def check_rhythm_reasonable(dsl_text: str) -> Dict:
     # 计算密度
     avg_density = total_notes / total_bars if total_bars > 0 else 0
 
-    # 检查问题
-    if avg_density < 2:
-        issues.append(f"节奏过于稀疏（平均每小节 {avg_density:.1f} 个音符）")
-    elif avg_density > 12:
-        issues.append(f"节奏过于密集（平均每小节 {avg_density:.1f} 个音符）")
-
+    # 只检查连续空小节（硬约束）
     if max_consecutive_empty > 2:
         issues.append(f"存在连续 {max_consecutive_empty} 个空小节")
 
-    # 计算分数（理想密度 4-8）
-    if avg_density < 2 or avg_density > 12:
-        score = 50
-    elif 4 <= avg_density <= 8:
-        score = 100
-    else:
-        # 线性插值
-        if avg_density < 4:
-            score = 50 + (avg_density - 2) * 25
-        else:
-            score = 100 - (avg_density - 8) * 6.25
-        score = max(50, min(100, score))
-
-    # 空小节扣分
+    # 计算分数：没有连续空小节 = 100，有则扣分
     if max_consecutive_empty > 2:
-        score -= 10 * (max_consecutive_empty - 2)
+        score = max(50, 100 - 15 * (max_consecutive_empty - 2))
+    else:
+        score = 100
 
     return {
         "score": max(0, score),
@@ -309,12 +294,14 @@ def check_pitch_range(dsl_text: str, min_pitch: int = 36, max_pitch: int = 84) -
 
 def check_density_balance(dsl_text: str) -> Dict:
     """
-    检查密度平衡性
+    检查密度平衡性（收缩为弱约束）
 
     检查项：
-    - 各小节间音符数量是否平衡
-    - 是否存在过于突兀的密度变化
-
+    - 是否存在过于突兀的密度变化（大跳跃）
+    
+    移除的检查（风格偏好，不是错误）：
+    - 密度方差过大（段落性留白是合理的）
+    
     Args:
         dsl_text: DSL 格式的伴奏文本
 
@@ -362,19 +349,17 @@ def check_density_balance(dsl_text: str) -> Dict:
     variance = sum((d - avg_density) ** 2 for d in bar_densities) / len(bar_densities)
     std_dev = variance ** 0.5
 
-    # 检查是否有突兀变化
+    # 只检查突兀变化（硬约束）
     max_jump = max(abs(bar_densities[i+1] - bar_densities[i]) for i in range(len(bar_densities)-1)) if len(bar_densities) > 1 else 0
 
-    if max_jump > 8:
+    if max_jump > 10:
         issues.append(f"小节间音符数量跳跃过大（最大差异 {max_jump} 个）")
 
-    # 计算分数（方差越小，分数越高）
-    if std_dev < 2:
-        score = 100
-    elif std_dev > 8:
-        score = 50
+    # 计算分数：没有大跳跃 = 100，有则扣分
+    if max_jump > 10:
+        score = max(50, 100 - 5 * (max_jump - 10))
     else:
-        score = 100 - (std_dev - 2) * 6.25
+        score = 100
 
     return {
         "score": max(50, score),
@@ -387,7 +372,13 @@ def check_density_balance(dsl_text: str) -> Dict:
 
 def run_all_checks(dsl_text: str) -> Dict:
     """
-    运行所有规则检查
+    运行所有规则检查（收缩为硬约束）
+    
+    设计原则：
+    1. 只检测"绝对错误"，不惩罚风格差异
+    2. 硬约束：音区超出、真正的不和谐音程（小二度）
+    3. 弱约束：连续空小节
+    4. 中性评分：分解和弦、单音 bassline、稀疏伴奏都是合理的
 
     Args:
         dsl_text: DSL 格式的伴奏文本
@@ -403,12 +394,13 @@ def run_all_checks(dsl_text: str) -> Dict:
     range_check = check_pitch_range(dsl_text)
     density_check = check_density_balance(dsl_text)
 
-    # 计算总体分数（加权平均）
+    # 权重调整：音区和和弦是硬约束，节奏和密度是弱约束
+    # 这样可以避免对稀疏伴奏、分解和弦等合理写法的偏置
     weights = {
-        "chord": 0.35,
-        "rhythm": 0.30,
-        "range": 0.20,
-        "density": 0.15,
+        "chord": 0.30,    # 不和谐音程检测
+        "rhythm": 0.15,   # 连续空小节检测（弱化）
+        "range": 0.40,    # 音区超出（硬约束）
+        "density": 0.15,  # 密度平衡（弱化）
     }
 
     overall_score = (

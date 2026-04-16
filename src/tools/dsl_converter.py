@@ -8,7 +8,7 @@ DSL Converter - Bar-based Symbolic Music DSL Converter
 import re
 import os
 from dataclasses import dataclass, field
-from typing import List, Tuple, Optional, Dict, Any
+from typing import List, Tuple, Optional, Dict, Any, Union
 from enum import Enum
 
 import numpy as np

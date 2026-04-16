@@ -6,7 +6,6 @@
 """
 
 import os
-import math
 from typing import Any, Dict, List
 
 from src.tools.scorer_wrapper import ScorerWrapper
@@ -14,23 +13,34 @@ from src.tools.rule_checker import run_all_checks
 from src.tools.reflection_strategy import update_stagnant_count
 
 
-def normalize_nn_score(nn_score: float) -> float:
+def normalize_scores_within_round(scores: List[float]) -> List[float]:
     """
-    将神经网络分数归一化到 0-100 范围
+    在同轮候选内对分数进行 min-max 归一化到 0-100 范围
     
-    NN 分数范围约为 [-10, +2]，使用 sigmoid 归一化：
-    - sigmoid(x/5) 将分数映射到约 [0, 100] 范围
-    - scale=5 让分数在 -10 到 +2 之间有足够的区分度
+    这样可以保证：
+    1. 同轮候选之间的分数有可比性
+    2. 最高分 = 100，最低分 = 0（或接近 0）
+    3. 不同轮次的排序依据一致
     
     Args:
-        nn_score: 神经网络原始分数（约 -10 到 +2）
+        scores: 同轮候选的原始分数列表
     
     Returns:
-        归一化后的分数（0-100）
+        归一化后的分数列表（0-100）
     """
-    scale = 5.0  # 控制 sigmoid 敏感度
-    normalized = 1.0 / (1.0 + math.exp(-nn_score / scale))
-    return normalized * 100.0
+    if not scores:
+        return []
+    
+    min_score = min(scores)
+    max_score = max(scores)
+    
+    # 如果所有分数相同，给所有候选 50 分
+    if max_score == min_score:
+        return [50.0] * len(scores)
+    
+    # min-max 归一化到 0-100
+    normalized = [(s - min_score) / (max_score - min_score) * 100.0 for s in scores]
+    return normalized
 
 
 _scorer = None
@@ -67,7 +77,10 @@ def critic_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError("当前轮没有可评分的伴奏候选")
 
     scored_candidates: List[Dict[str, Any]] = []
-
+    
+    # 第一阶段：收集所有原始分数
+    raw_scores = []  # [(candidate_index, nn_score, rule_score, rule_results), ...]
+    
     for candidate in candidate_results:
         midi_path = candidate["midi_path"]
         if not os.path.exists(midi_path):
@@ -78,16 +91,28 @@ def critic_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
         nn_score = result.aggregated_score
 
         # 2. 规则检查（使用修复后的 DSL，与 NN 评分对象一致）
-        # 优先使用 repaired_tokens（修复后），回退到 tokens（原始）
         dsl_text = candidate.get("repaired_tokens") or candidate.get("tokens", "")
         rule_results = run_all_checks(dsl_text) if dsl_text else {"overall_score": 0, "issues": []}
         rule_score = rule_results["overall_score"]
 
-        # 3. 综合分数（两者都归一化到 0-100 范围后再加权）
-        # NN 分数归一化到 0-100，与 Rule 分数同量纲
-        nn_normalized = normalize_nn_score(nn_score)
-        # 权重：NN 80%，Rule 20%
-        combined_score = nn_normalized * 0.8 + rule_score * 0.2
+        raw_scores.append((candidate, nn_score, rule_score, rule_results))
+
+    # 第二阶段：同轮归一化 + 融合
+    nn_scores = [s[1] for s in raw_scores]
+    rule_scores = [s[2] for s in raw_scores]
+    
+    # 同轮归一化 NN 分数到 0-100
+    nn_normalized_list = normalize_scores_within_round(nn_scores)
+    
+    # Rule 分数已经在 0-100 范围，但也可以归一化以保持一致性
+    rule_normalized_list = normalize_scores_within_round(rule_scores)
+    
+    for i, (candidate, nn_score, rule_score, rule_results) in enumerate(raw_scores):
+        nn_normalized = nn_normalized_list[i]
+        rule_normalized = rule_normalized_list[i]
+        
+        # 综合分数：NN 80%，Rule 20%（两者都是同轮归一化后的 0-100）
+        combined_score = nn_normalized * 0.8 + rule_normalized * 0.2
 
         scored_candidate = {
             **candidate,
@@ -95,11 +120,12 @@ def critic_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
             "nn_score": nn_score,
             "nn_normalized": nn_normalized,
             "rule_score": rule_score,
+            "rule_normalized": rule_normalized,
             "rule_issues": rule_results["issues"],
         }
         scored_candidates.append(scored_candidate)
 
-        print(f"[Critic Agent] 候选 {candidate['index']} 分数: NN={nn_score:.4f}→{nn_normalized:.1f}, 规则={rule_score:.1f}, 综合={combined_score:.1f}")
+        print(f"[Critic Agent] 候选 {candidate['index']} 分数: NN={nn_score:.4f}→{nn_normalized:.1f}, 规则={rule_score:.1f}→{rule_normalized:.1f}, 综合={combined_score:.1f}")
         if rule_results["issues"]:
             for issue in rule_results["issues"][:2]:
                 print(f"  [Rule Check] {issue}")
@@ -118,7 +144,7 @@ def critic_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
 
     print("[Critic Agent] 当前轮排序:")
     for rank, candidate in enumerate(scored_candidates, start=1):
-        print(f"  {rank}. 候选 {candidate['index']} -> {candidate['score']:.1f} (NN={candidate['nn_normalized']:.1f}, 规则={candidate['rule_score']:.1f})")
+        print(f"  {rank}. 候选 {candidate['index']} -> {candidate['score']:.1f} (NN={candidate['nn_normalized']:.1f}, 规则={candidate['rule_normalized']:.1f})")
     if is_new_global_best:
         print(f"[Critic Agent] 历史最优已更新 -> 候选 {best_candidate['index']} ({best_candidate['score']:.4f})")
     else:
@@ -138,7 +164,7 @@ def critic_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
         },
         "output": {
             "scores": [
-                {"index": c["index"], "score": c["score"], "nn_score": c["nn_score"], "nn_normalized": c["nn_normalized"], "rule_score": c["rule_score"]}
+                {"index": c["index"], "score": c["score"], "nn_score": c["nn_score"], "nn_normalized": c["nn_normalized"], "rule_score": c["rule_score"], "rule_normalized": c["rule_normalized"]}
                 for c in scored_candidates
             ],
             "selected_index": selected_candidate_index,
