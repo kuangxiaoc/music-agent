@@ -1,9 +1,12 @@
 student_match_scorer
 output
 melody_example
-.vecode
+.vscode
 __pycache__
 out
 history
 experiment_results
 logs
+.codebuddy
+.venv
+memory/
